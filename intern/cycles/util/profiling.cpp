@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0 */
 
 #include "util/profiling.h"
+#include <chrono>
 #include "util/algorithm.h"
 #include "util/foreach.h"
 #include "util/set.h"
