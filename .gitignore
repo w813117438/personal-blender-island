@@ -72,6 +72,7 @@ waveletNoiseTile.bin
 /tests/data/
 
 # Build files for VS and VS Code.
+/.local-build/
 /build/
 /out/
 CMakeSettings.json

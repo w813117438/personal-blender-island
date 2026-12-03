@@ -129,6 +129,11 @@ static void actkeys_list_element_to_keylist(bAnimContext *ac,
       }
     }
   }
+  else if (ale->type == ANIMTYPE_FCURVE_PROPERTY) {
+    for (int i = 0; i < ale->property_curve_count; i++) {
+      fcurve_to_keylist(ale->adt, ale->property_curves[i], keylist, 0, range);
+    }
+  }
   else if (ale->type == ANIMTYPE_SUMMARY) {
     /* dopesheet summary covers everything */
     summary_to_keylist(ac, keylist, 0, range);
@@ -1952,7 +1957,10 @@ static int mouse_action_keys(bAnimContext *ac,
 
         /* Highlight Action-Group or F-Curve? */
         if (ale != nullptr && ale->data) {
-          if (ale->type == ANIMTYPE_GROUP) {
+          if (ale->type == ANIMTYPE_FCURVE_PROPERTY) {
+            ANIM_channel_setting_set(ac, ale, ACHANNEL_SETTING_SELECT, ACHANNEL_SETFLAG_ADD);
+          }
+          else if (ale->type == ANIMTYPE_GROUP) {
             bActionGroup *agrp = static_cast<bActionGroup *>(ale->data);
 
             agrp->flag |= AGRP_SELECTED;

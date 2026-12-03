@@ -72,7 +72,8 @@ class OBJECT_PT_transform(ObjectButtonsPanel, Panel):
             row.use_property_decorate = False
             row.prop(ob, "lock_rotation", text="", emboss=False, icon='DECORATE_UNLOCKED')
         row = layout.row(align=True)
-        row.prop(ob, "rotation_mode", text="Mode")
+        row.context_pointer_set("rotation_mode_target", ob)
+        row.operator_menu_enum("anim.rotation_mode_convert", "mode", text=bpy.app.translations.pgettext_iface(ob.bl_rna.properties["rotation_mode"].enum_items[ob.rotation_mode].name))
         row.label(text="", icon='BLANK1')
 
         col = layout.column()

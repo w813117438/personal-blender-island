@@ -407,6 +407,13 @@ short ANIM_animchannel_keyframes_loop(KeyframeEditData *ked,
   /* method to use depends on the type of keyframe data */
   switch (ale->datatype) {
     /* direct keyframe data (these loops are exposed) */
+    case ALE_FCURVE_PROPERTY:
+      for (int i = 0; i < ale->property_curve_count; i++) {
+        if (ANIM_fcurve_keyframes_loop(ked, ale->property_curves[i], key_ok, key_cb, fcu_cb)) {
+          return 1;
+        }
+      }
+      return 0;
     case ALE_FCURVE: /* F-Curve */
       return ANIM_fcurve_keyframes_loop(
           ked, static_cast<FCurve *>(ale->key_data), key_ok, key_cb, fcu_cb);
@@ -1579,6 +1586,10 @@ static short select_bezier_subtract(KeyframeEditData *ked, BezTriple *bezt)
   if ((ked) && (ked->iterflags & KEYFRAME_ITER_INCL_HANDLES) && handles_visible) {
     if (ked->curflags & KEYFRAME_OK_KEY) {
       bezt->f2 &= ~SELECT;
+      if (ked->iterflags & KEYFRAME_ITER_HANDLES_DEFAULT_INVISIBLE) {
+        bezt->f1 &= ~SELECT;
+        bezt->f3 &= ~SELECT;
+      }
     }
     if (ked->curflags & KEYFRAME_OK_H1) {
       bezt->f1 &= ~SELECT;

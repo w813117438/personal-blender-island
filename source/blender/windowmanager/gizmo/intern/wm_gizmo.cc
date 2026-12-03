@@ -1,3 +1,5 @@
+#include "BLI_math_base.h"
+#include "BLI_string.h"
 /* SPDX-FileCopyrightText: 2014 Blender Authors
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
@@ -468,6 +470,10 @@ void wm_gizmo_calculate_scale(wmGizmo *gz, const bContext *C)
     }
   }
 
+  if (STR_ELEM(gz->parent_gzgroup->type->idname,
+               "VIEW3D_GGT_xform_gizmo", "VIEW3D_GGT_xform_gizmo_context")) {
+    scale *= clamp_f(U.transform_gizmo_size, 1.0f, 2.0f);
+  }
   gz->scale_final = gz->scale_basis * scale;
 }
 

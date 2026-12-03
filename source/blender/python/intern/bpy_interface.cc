@@ -667,6 +667,29 @@ void BPY_python_backtrace(FILE *fp)
   } while ((frame = PyFrame_GetBack(frame)));
 }
 
+bool BPY_python_has_active_frame()
+{
+  if (!Py_IsInitialized()) {
+    return false;
+  }
+
+  PyGILState_STATE gilstate;
+  const bool use_gil = !PyC_IsInterpreterActive();
+  if (use_gil) {
+    gilstate = PyGILState_Ensure();
+  }
+
+  const char *filename = nullptr;
+  int lineno = -1;
+  PyC_FileAndNum_Safe(&filename, &lineno);
+  const bool has_frame = (filename != nullptr);
+
+  if (use_gil) {
+    PyGILState_Release(gilstate);
+  }
+  return has_frame;
+}
+
 void BPY_DECREF(void *pyob_ptr)
 {
   const PyGILState_STATE gilstate = PyGILState_Ensure();

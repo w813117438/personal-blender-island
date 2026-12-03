@@ -247,7 +247,7 @@ static uiBlock *wm_block_splash_create(bContext *C, ARegion *region, void * /*ar
     UI_but_func_set(but, wm_block_splash_close, block, nullptr);
 
     wm_block_splash_add_label(block,
-                              BKE_blender_version_string(),
+                              "blender-island v0.1",
                               splash_width - 8.0 * UI_SCALE_FAC,
                               splash_height - 13.0 * UI_SCALE_FAC);
   }
@@ -397,7 +397,7 @@ static uiBlock *wm_block_about_create(bContext *C, ARegion *region, void * /*arg
 
   uiLayout *col = uiLayoutColumn(layout, true);
 
-  uiItemL_ex(col, IFACE_("Blender"), ICON_NONE, true, false);
+  uiItemL_ex(col, IFACE_("blender-island v0.1"), ICON_NONE, true, false);
 
   MenuType *mt = WM_menutype_find("WM_MT_splash_about", true);
   if (mt) {
@@ -418,7 +418,7 @@ static int wm_splash_about_invoke(bContext *C, wmOperator * /*op*/, const wmEven
 
 void WM_OT_splash_about(wmOperatorType *ot)
 {
-  ot->name = "About Blender";
+  ot->name = "About blender-island";
   ot->idname = "WM_OT_splash_about";
   ot->description = "Open a window with information about Blender";
 

@@ -13,6 +13,10 @@ if "bpy" in locals():
 _modules = [
     "add_mesh_torus",
     "anim",
+    "island_rotation",
+    "island_finger_picker",
+    "island_inbetween",
+    "island_space_switch",
     "assets",
     "bone_selection_sets",
     "clip",
@@ -64,12 +68,18 @@ def register():
             register_class(cls)
 
     bone_selection_sets.register()
+    island_finger_picker.register()
+    island_inbetween.register()
+    island_space_switch.register()
 
 
 def unregister():
     from bpy.utils import unregister_class
     from . import bone_selection_sets
 
+    island_space_switch.unregister()
+    island_inbetween.unregister()
+    island_finger_picker.unregister()
     bone_selection_sets.unregister()
 
     for mod in reversed(_modules_loaded):

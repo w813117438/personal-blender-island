@@ -119,6 +119,31 @@ endfunction()
 # ------------------------------------------------------------------------------
 # GENERAL PYTHON CORRECTNESS TESTS
 add_blender_test(
+  smart_rotation_conversion
+  --python ${CMAKE_CURRENT_LIST_DIR}/smart_rotation_conversion.py
+)
+
+add_blender_test(
+  graph_selected_channels
+  --python ${CMAKE_CURRENT_LIST_DIR}/graph_selected_channels.py
+)
+
+add_blender_test(
+  smart_constraint
+  --python ${CMAKE_CURRENT_LIST_DIR}/smart_constraint.py
+)
+
+add_blender_test(
+  island_animation_inbetween
+  --python ${CMAKE_CURRENT_LIST_DIR}/animation_inbetween.py
+)
+
+add_blender_test(
+  island_childof_space_switch
+  --python ${CMAKE_CURRENT_LIST_DIR}/childof_space_switch.py
+)
+
+add_blender_test(
   script_load_keymap
   --python ${CMAKE_CURRENT_LIST_DIR}/bl_keymap_completeness.py
 )

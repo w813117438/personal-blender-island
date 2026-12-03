@@ -235,7 +235,8 @@ static short acf_generic_indentation_flexible(bAnimContext * /*ac*/, bAnimListEl
   short indent = 0;
 
   /* grouped F-Curves need extra level of indentation */
-  if (ale->type == ANIMTYPE_FCURVE) {
+  if (ELEM(ale->type, ANIMTYPE_FCURVE, ANIMTYPE_FCURVE_PROPERTY)) {
+    indent += ale->property_axis ? 3 : 0;
     FCurve *fcu = (FCurve *)ale->data;
 
     /* TODO: we need some way of specifying that the indentation color should be one less. */
@@ -975,6 +976,18 @@ static bAnimChannelType ACF_GROUP = {
 /* name for fcurve entries */
 static void acf_fcurve_name(bAnimListElem *ale, char *name)
 {
+  if (ale->property_axis) {
+    const FCurve *fcu = static_cast<FCurve *>(ale->data);
+    const bool axis_angle = BLI_str_endswith(fcu->rna_path, "rotation_axis_angle");
+    if (axis_angle && fcu->array_index == 0) {
+      BLI_strncpy(name, IFACE_("Angle"), ANIM_CHAN_NAME_SIZE);
+      return;
+    }
+    const bool four = axis_angle || BLI_str_endswith(fcu->rna_path, "rotation_quaternion");
+    name[0] = (four ? "WXYZ" : "XYZ")[fcu->array_index];
+    name[1] = '\0';
+    return;
+  }
   getname_anim_fcurve(name, ale->id, static_cast<FCurve *>(ale->data));
 }
 
@@ -1089,6 +1102,46 @@ static bAnimChannelType ACF_FCURVE = {
     /*has_setting*/ acf_fcurve_setting_valid,
     /*setting_flag*/ acf_fcurve_setting_flag,
     /*setting_ptr*/ acf_fcurve_setting_ptr,
+};
+
+static void acf_property_name(bAnimListElem *ale, char *name)
+{
+  const FCurve *fcu = static_cast<const FCurve *>(ale->data);
+  const char *property = strrchr(fcu->rna_path, '.');
+  property = property ? property + 1 : fcu->rna_path;
+  const char *label = STREQ(property, "location") ? "Location" :
+                      STREQ(property, "scale") ? "Scale" : "Rotation";
+  BLI_strncpy(name, IFACE_(label), ANIM_CHAN_NAME_SIZE);
+}
+
+static bool acf_property_setting_valid(bAnimContext *, bAnimListElem *,
+                                       eAnimChannel_Settings setting)
+{
+  return ELEM(setting, ACHANNEL_SETTING_SELECT, ACHANNEL_SETTING_EXPAND);
+}
+
+static int acf_property_setting_flag(bAnimContext *, eAnimChannel_Settings setting, bool *r_neg)
+{
+  *r_neg = false;
+  return setting == ACHANNEL_SETTING_EXPAND ? FCURVE_PROPERTY_EXPANDED : FCURVE_SELECTED;
+}
+
+static void acf_property_setting_update(Main &, const bAnimListElem &ale,
+                                         eAnimChannel_Settings setting)
+{
+  const int mask = setting == ACHANNEL_SETTING_EXPAND ? FCURVE_PROPERTY_EXPANDED : FCURVE_SELECTED;
+  const int value = static_cast<FCurve *>(ale.data)->flag & mask;
+  for (int i = 0; i < ale.property_curve_count; i++) {
+    ale.property_curves[i]->flag = eFCurve_Flags((ale.property_curves[i]->flag & ~mask) | value);
+  }
+}
+
+static bAnimChannelType ACF_FCURVE_PROPERTY = {
+    "Transform Property", ACHANNEL_ROLE_EXPANDER,
+    acf_generic_channel_color, acf_fcurve_channel_color, acf_generic_channel_backdrop,
+    acf_generic_indentation_flexible, acf_generic_group_offset,
+    acf_property_name, nullptr, nullptr,
+    acf_property_setting_valid, acf_property_setting_flag, acf_fcurve_setting_ptr,
 };
 
 /* NLA Control FCurves Expander ----------------------- */
@@ -4376,6 +4429,7 @@ static void ANIM_init_channel_typeinfo_data()
     animchannelTypeInfo[type++] = &ACF_OBJECT; /* Object */
     animchannelTypeInfo[type++] = &ACF_GROUP;  /* Group */
     animchannelTypeInfo[type++] = &ACF_FCURVE; /* F-Curve */
+    animchannelTypeInfo[type++] = &ACF_FCURVE_PROPERTY;
 
     animchannelTypeInfo[type++] = &ACF_NLACONTROLS; /* NLA Control FCurve Expander */
     animchannelTypeInfo[type++] = &ACF_NLACURVE;    /* NLA Control FCurve Channel */
@@ -4496,7 +4550,7 @@ bAction *ANIM_channel_action_get(const bAnimListElem *ale)
     return (bAction *)ale->key_data;
   }
 
-  if (ELEM(ale->type, ANIMTYPE_GROUP, ANIMTYPE_FCURVE)) {
+  if (ELEM(ale->type, ANIMTYPE_GROUP, ANIMTYPE_FCURVE, ANIMTYPE_FCURVE_PROPERTY)) {
     ID *owner = ale->fcurve_owner_id;
 
     if (owner && GS(owner->name) == ID_AC) {
@@ -4633,6 +4687,9 @@ void ANIM_channel_setting_set(bAnimContext *ac,
       }
     }
   }
+  if (ale->type == ANIMTYPE_FCURVE_PROPERTY) {
+    acf_property_setting_update(*ac->bmain, *ale, setting);
+  }
 }
 
 /* --------------------------- */
@@ -4670,8 +4727,9 @@ static bool achannel_is_being_renamed(const bAnimContext *ac,
 /** Check if the animation channel name should be underlined in red due to errors. */
 static bool achannel_is_broken(const bAnimListElem *ale)
 {
-  switch (ale->type) {
-    case ANIMTYPE_FCURVE:
+      switch (ale->type) {
+        case ANIMTYPE_FCURVE:
+        case ANIMTYPE_FCURVE_PROPERTY:
     case ANIMTYPE_NLACURVE: {
       const FCurve *fcu = static_cast<const FCurve *>(ale->data);
 

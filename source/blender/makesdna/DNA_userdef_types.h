@@ -1123,6 +1123,10 @@ typedef struct UserDef {
 
   UserDef_Experimental experimental;
 
+  /** Personal transform gizmo display and mouse response multipliers. */
+  float transform_gizmo_size;
+  float transform_gizmo_speed;
+
   /** Runtime data (keep last). */
   UserDef_Runtime runtime;
 } UserDef;

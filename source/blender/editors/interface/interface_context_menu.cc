@@ -538,6 +538,16 @@ bool ui_popup_context_menu_for_button(bContext *C, uiBut *but, const wmEvent *ev
     uiLayoutSetOperatorContext(layout, WM_OP_INVOKE_DEFAULT);
   }
 
+  if (UI_but_is_tool(but) && CTX_wm_view3d(C)) {
+    char tool_id[64];
+    RNA_string_get(but->opptr, "name", tool_id);
+    if (STR_ELEM(tool_id, "builtin.move", "builtin.rotate", "builtin.scale", "builtin.transform")) {
+      PointerRNA prefs = RNA_pointer_create(nullptr, &RNA_PreferencesView, &U);
+      uiItemR(layout, &prefs, "transform_gizmo_speed", UI_ITEM_NONE, nullptr, ICON_NONE);
+      uiItemR(layout, &prefs, "transform_gizmo_size", UI_ITEM_NONE, nullptr, ICON_NONE);
+      uiItemS(layout);
+    }
+  }
   const bool is_disabled = but->flag & UI_BUT_DISABLED;
 
   if (is_disabled) {

@@ -67,7 +67,7 @@ static SpaceLink *graph_create(const ScrArea * /*area*/, const Scene *scene)
 
   /* settings for making it easier by default to just see what you're interested in tweaking */
   sipo->ads->filterflag |= ADS_FILTER_ONLYSEL;
-  sipo->flag |= SIPO_SHOW_MARKERS;
+  sipo->flag |= SIPO_SHOW_MARKERS | SIPO_SELVHANDLESONLY | SIPO_SELVHANDLESONLY_INIT;
 
   /* header */
   region = static_cast<ARegion *>(MEM_callocN(sizeof(ARegion), "header for graphedit"));
@@ -144,6 +144,9 @@ static void graph_init(wmWindowManager *wm, ScrArea *area)
     wmWindow *win = WM_window_find_by_area(wm, area);
     sipo->ads = static_cast<bDopeSheet *>(MEM_callocN(sizeof(bDopeSheet), "GraphEdit DopeSheet"));
     sipo->ads->source = win ? (ID *)WM_window_get_active_scene(win) : nullptr;
+  }
+  if ((sipo->flag & SIPO_SELVHANDLESONLY_INIT) == 0) {
+    sipo->flag |= SIPO_SELVHANDLESONLY | SIPO_SELVHANDLESONLY_INIT;
   }
 
   /* force immediate init of any invalid F-Curve colors */

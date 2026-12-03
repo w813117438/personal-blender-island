@@ -28,6 +28,7 @@
 #include "DNA_movieclip_types.h"
 #include "DNA_scene_types.h"
 #include "DNA_sequence_types.h"
+#include "DNA_space_types.h"
 #include "DNA_world_types.h"
 
 #include "DNA_defaults.h"
@@ -4371,5 +4372,18 @@ void blo_do_versions_400(FileData *fd, Library * /*lib*/, Main *bmain)
    * breaking release. */
   LISTBASE_FOREACH (Mesh *, mesh, &bmain->meshes) {
     blender::bke::mesh_sculpt_mask_to_generic(*mesh);
+  }
+
+  LISTBASE_FOREACH (bScreen *, screen, &bmain->screens) {
+    LISTBASE_FOREACH (ScrArea *, area, &screen->areabase) {
+      LISTBASE_FOREACH (SpaceLink *, space, &area->spacedata) {
+        if (space->spacetype == SPACE_GRAPH) {
+          SpaceGraph *sipo = reinterpret_cast<SpaceGraph *>(space);
+          if ((sipo->flag & SIPO_SELVHANDLESONLY_INIT) == 0) {
+            sipo->flag |= SIPO_SELVHANDLESONLY | SIPO_SELVHANDLESONLY_INIT;
+          }
+        }
+      }
+    }
   }
 }

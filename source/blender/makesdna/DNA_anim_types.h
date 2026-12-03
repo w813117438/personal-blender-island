@@ -681,6 +681,10 @@ typedef enum eFCurve_Flags {
   FCURVE_AUTO_HANDLES = (1 << 5), /* Dirty. */
 #endif
   FCURVE_MOD_OFF = (1 << 6),
+  /** Expanded transform-property summary in the Dope Sheet. */
+  FCURVE_PROPERTY_EXPANDED = (1 << 7),
+  /** Graph display focus, updated only by channel-list selection operations. */
+  FCURVE_GRAPH_CHANNEL_FOCUS = (1 << 8),
   /** skip evaluation, as RNA-path cannot be resolved
    * (similar to muting, but cannot be set by user) */
   FCURVE_DISABLED = (1 << 10),

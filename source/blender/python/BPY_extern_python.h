@@ -28,6 +28,7 @@ void BPY_python_reset(struct bContext *C);
 void BPY_python_use_system_env(void);
 bool BPY_python_use_system_env_get();
 void BPY_python_backtrace(FILE *fp);
+bool BPY_python_has_active_frame(void);
 
 /* `bpy_app.cc` */
 

@@ -11,6 +11,7 @@
 #include <cfloat>
 
 #include "MEM_guardedalloc.h"
+#include "ED_anim_api.hh"
 
 #include "BKE_grease_pencil.hh"
 
@@ -386,6 +387,7 @@ enum class ChannelType {
   SCENE,
   OBJECT,
   FCURVE,
+  FCURVE_PROPERTY,
   ACTION_LAYERED,
   ACTION_LEGACY,
   ACTION_GROUP,
@@ -412,6 +414,7 @@ struct ChannelListElement {
   Object *ob;
   AnimData *adt;
   FCurve *fcu;
+  const bAnimListElem *property;
   bAction *act;
   bActionGroup *agrp;
   bGPDlayer *gpl;
@@ -434,6 +437,13 @@ static void build_channel_keylist(ChannelListElement *elem, blender::float2 rang
     }
     case ChannelType::OBJECT: {
       ob_to_keylist(elem->ads, elem->ob, elem->keylist, elem->saction_flag, range);
+      break;
+    }
+    case ChannelType::FCURVE_PROPERTY: {
+      for (int i = 0; i < elem->property->property_curve_count; i++) {
+        fcurve_to_keylist(elem->adt, elem->property->property_curves[i], elem->keylist,
+                          elem->saction_flag, range);
+      }
       break;
     }
     case ChannelType::FCURVE: {
@@ -692,6 +702,16 @@ void ED_add_fcurve_channel(ChannelDrawList *channel_list,
   draw_elem->adt = adt;
   draw_elem->fcu = fcu;
   draw_elem->channel_locked = locked;
+}
+
+void ED_add_fcurve_property_channel(ChannelDrawList *channel_list,
+                                    bAnimListElem *ale, float ypos,
+                                    float yscale_fac, int saction_flag)
+{
+  ChannelListElement *elem = channel_list_add_element(
+      channel_list, ChannelType::FCURVE_PROPERTY, ypos, yscale_fac, eSAction_Flag(saction_flag));
+  elem->adt = ale->adt;
+  elem->property = ale;
 }
 
 void ED_add_action_group_channel(ChannelDrawList *channel_list,

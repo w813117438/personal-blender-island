@@ -136,6 +136,10 @@ enum eAnimCont_Types {
  */
 struct bAnimListElem {
   bAnimListElem *next, *prev;
+  /** Transient, non-owning transform channels. Never changes action grouping or F-Curve order. */
+  FCurve *property_curves[4];
+  int property_curve_count;
+  bool property_axis;
 
   /** source data this elem represents */
   void *data;
@@ -208,6 +212,7 @@ enum eAnim_ChannelType {
   ANIMTYPE_OBJECT,
   ANIMTYPE_GROUP,
   ANIMTYPE_FCURVE,
+  ANIMTYPE_FCURVE_PROPERTY,
 
   ANIMTYPE_NLACONTROLS,
   ANIMTYPE_NLACURVE,
@@ -263,6 +268,7 @@ enum eAnim_ChannelType {
 enum eAnim_KeyType {
   ALE_NONE = 0, /* no keyframe data */
   ALE_FCURVE,   /* F-Curve */
+  ALE_FCURVE_PROPERTY, /* Dope Sheet transform-property summary. */
   ALE_GPFRAME,  /* Grease Pencil Frames (Legacy) */
   ALE_MASKLAY,  /* Mask */
   ALE_NLASTRIP, /* NLA Strips */
@@ -351,6 +357,7 @@ enum eAnimFilter_Flags {
   ANIMFILTER_FCURVESONLY = (1 << 12),
 
   /** for checking if we should keep some collapsed channel around (internal use only!) */
+  ANIMFILTER_IS_GRAPH = (1 << 29),
   ANIMFILTER_TMP_PEEK = (1 << 30),
 
   /** Ignore ONLYSEL flag from #bDopeSheet.filterflag (internal use only!) */

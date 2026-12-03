@@ -1766,6 +1766,10 @@ static int mouse_graph_keys(bAnimContext *ac,
         if (nvi->hpoint == NEAREST_HANDLE_KEY) {
           bezt->f2 ^= SELECT;
           something_was_selected = (bezt->f2 & SELECT);
+          if (!something_was_selected && (sipo->flag & SIPO_SELVHANDLESONLY)) {
+            bezt->f1 &= ~SELECT;
+            bezt->f3 &= ~SELECT;
+          }
         }
         else if (nvi->hpoint == NEAREST_HANDLE_LEFT) {
           /* toggle selection */

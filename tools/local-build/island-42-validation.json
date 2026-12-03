@@ -1,0 +1,64 @@
+{
+  "product": "blender-island v0.1",
+  "blender_version": "4.2.23 LTS",
+  "source_directory": "D:\\blender-blender-v4.2-release",
+  "release_directory": "D:\\blender-island-4.2-v0.1",
+  "steam_directory": "E:\\steam\\steamapps\\common\\Blender",
+  "backup_directory": "D:\\blender-island-4.2-backup-20260920",
+  "exe_sha256": "33f7f571ba5cc348200bd2504180adb3ce5960440876e2d1c752785c76eee2e1",
+  "preferences_unchanged": true,
+  "preferences_sha256": "511a432ca28d56f36028410969b235a6e5a8cddce1b9fc514040eaf893362638",
+  "regressions": {
+    "view3d_cursor_world_snap": 0,
+    "smart_constraint": 0,
+    "smart_rotation_conversion": 0,
+    "graph_selected_channels": 0,
+    "transform_handle_preferences": 0
+  },
+  "regression_test_count": 64,
+  "render_checks": [
+    "CPU",
+    "CUDA RTX 5090",
+    "OptiX RTX 5090"
+  ],
+  "steam_launcher_check": {
+    "binary": "E:\\steam\\steamapps\\common\\Blender\\blender-island.exe",
+    "version": "4.2.23 LTS",
+    "keymap": "Blender",
+    "language": "zh_HANS"
+  },
+  "ui_checks": [
+    "Dope Sheet collapsed transform rows",
+    "Dope Sheet expanded X/Y/Z rows",
+    "Chinese rotation mode label",
+    "branded window title"
+  ],
+  "completed": "2026-09-20T23:20:39",
+  "previous_exe_sha256": "b4e3b896bf1b0e48dafdd25ccf0e8bb120044abf7df7a1f78541cd82359ecf7c",
+  "latest_update": {
+    "change": "Synced remote personal-blender-island v0.1.3-v0.1.6 features to 4.2 LTS (Insert/Remove Inbetween with all-channel default, Child Of Space Switch + native Influence slider compensation, zh_HANS cursor world snap Operator translations, Graph Editor only-selected keyframe handles default + deselect handle fix + header quick toggles)",
+    "staged_exe": "D:\\blender-island-4.2-v0.1\\blender-island.exe",
+    "staged_exe_sha256": "1BE0B85E1D60FC705111F19D60C99A458FBF6D6B1BAE6F1232EF373A1A963D7C",
+    "steam_deployed": true,
+    "steam_backup_directory": "D:\\blender-island-4.2-backup-20261203",
+    "steam_verify_regressions": {
+      "animation_inbetween": "40/40 OK",
+      "childof_space_switch": "15/15 OK",
+      "graph_selected_channels": "19/19 OK",
+      "view3d_cursor_world_snap": "28/28 OK"
+    },
+    "regressions": {
+      "animation_inbetween": "40/40 OK",
+      "childof_space_switch": "15/15 OK",
+      "graph_selected_channels": "19/19 OK",
+      "view3d_cursor_world_snap": "28/28 OK",
+      "finger_picker": "21/21 OK",
+      "smart_constraint": "13/13 OK",
+      "smart_rotation_conversion": "13/13 OK",
+      "transform_handle_preferences": "3/3 OK"
+    },
+    "regression_test_count": 152,
+    "ui_and_startup_checks": "STARTUP_CHECK_OK + UI_DRAW_CHECKS_OK (Timeline/DopeSheet/Action/Graph headers, Child Of panel, Pose box-selection sidebar, zh_HANS Operator translations)",
+    "completed": "2026-12-03"
+  }
+}

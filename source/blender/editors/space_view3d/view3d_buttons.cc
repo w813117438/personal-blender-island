@@ -1462,7 +1462,7 @@ static void view3d_panel_vgroup(const bContext *C, Panel *panel)
   }
 }
 
-static void v3d_transform_butsR(uiLayout *layout, PointerRNA *ptr)
+static void v3d_transform_butsR(const bContext *C, uiLayout *layout, PointerRNA *ptr)
 {
   uiLayout *split, *colsub;
 
@@ -1553,7 +1553,11 @@ static void v3d_transform_butsR(uiLayout *layout, PointerRNA *ptr)
               ICON_DECORATE_UNLOCKED);
       break;
   }
-  uiItemR(layout, ptr, "rotation_mode", UI_ITEM_NONE, "", ICON_NONE);
+  uiLayoutSetContextPointer(layout, "rotation_mode_target", ptr);
+  const char *rotation_mode_name = "Rotation Mode";
+  RNA_property_enum_name_gettexted(nullptr, ptr, RNA_struct_find_property(ptr, "rotation_mode"),
+                         RNA_enum_get(ptr, "rotation_mode"), &rotation_mode_name);
+  uiItemMenuEnumO(layout, C, "ANIM_OT_rotation_mode_convert", "mode", rotation_mode_name, ICON_NONE);
 
   split = uiLayoutSplit(layout, 0.8f, false);
   colsub = uiLayoutColumn(split, true);
@@ -1569,7 +1573,7 @@ static void v3d_transform_butsR(uiLayout *layout, PointerRNA *ptr)
           ICON_DECORATE_UNLOCKED);
 }
 
-static void v3d_posearmature_buts(uiLayout *layout, Object *ob)
+static void v3d_posearmature_buts(const bContext *C, uiLayout *layout, Object *ob)
 {
   bPoseChannel *pchan;
   uiLayout *col;
@@ -1588,7 +1592,7 @@ static void v3d_posearmature_buts(uiLayout *layout, Object *ob)
   /* XXX: RNA buts show data in native types (i.e. quaternion, 4-component axis/angle, etc.)
    * but old-school UI shows in eulers always. Do we want to be able to still display in Eulers?
    * Maybe needs RNA/UI options to display rotations as different types. */
-  v3d_transform_butsR(col, &pchanptr);
+  v3d_transform_butsR(C, col, &pchanptr);
 }
 
 static void v3d_editarmature_buts(uiLayout *layout, Object *ob)
@@ -1739,11 +1743,11 @@ static void view3d_panel_transform(const bContext *C, Panel *panel)
     }
   }
   else if (ob->mode & OB_MODE_POSE) {
-    v3d_posearmature_buts(col, ob);
+    v3d_posearmature_buts(C, col, ob);
   }
   else {
     PointerRNA obptr = RNA_id_pointer_create(&ob->id);
-    v3d_transform_butsR(col, &obptr);
+    v3d_transform_butsR(C, col, &obptr);
 
     /* Dimensions and editmode are mostly the same check. */
     if (OB_TYPE_SUPPORT_EDITMODE(ob->type) || ELEM(ob->type, OB_VOLUME, OB_CURVES, OB_POINTCLOUD))

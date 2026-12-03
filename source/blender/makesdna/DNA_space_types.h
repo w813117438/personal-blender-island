@@ -532,6 +532,8 @@ typedef enum eGraphEdit_Flag {
   /* show markers region */
   SIPO_SHOW_MARKERS = (1 << 16),
   SIPO_NO_DRAW_EXTRAPOLATION = (1 << 17),
+  /* Internal flag: personal build initialized SIPO_SELVHANDLESONLY default on this space. */
+  SIPO_SELVHANDLESONLY_INIT = (1 << 18),
 } eGraphEdit_Flag;
 
 /** #SpaceGraph.mode (Graph Editor Mode) */

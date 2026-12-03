@@ -24,12 +24,20 @@ class GRAPH_HT_header(Header):
         # layout.prop(st, "mode", text="")
 
         GRAPH_MT_editor_menus.draw_collapsible(context, layout)
+        if st.mode == 'FCURVES':
+            layout.popover(panel="GRAPH_PT_island_inbetween_popover", text="中间帧")
 
         row = layout.row(align=True)
         row.prop(st, "use_normalization", icon='NORMALIZE_FCURVES', text="Normalize", toggle=True)
         sub = row.row(align=True)
         sub.active = st.use_normalization
         sub.prop(st, "use_auto_normalization", icon='FILE_REFRESH', text="", toggle=True)
+
+        row = layout.row(align=True)
+        row.prop(st, "show_handles", icon='HANDLE_ALIGNED', text="", toggle=True)
+        sub = row.row(align=True)
+        sub.active = st.show_handles
+        sub.prop(st, "use_only_selected_keyframe_handles", icon='RESTRICT_SELECT_OFF', text="", toggle=True)
 
         layout.separator_spacer()
 

@@ -89,7 +89,8 @@ class BONE_PT_transform(BoneButtonsPanel, Panel):
                 row.use_property_decorate = False
                 row.prop(pchan, "lock_rotation", text="", emboss=False, icon='DECORATE_UNLOCKED')
             row = layout.row(align=True)
-            row.prop(pchan, "rotation_mode", text="Mode")
+            row.context_pointer_set("rotation_mode_target", pchan)
+            row.operator_menu_enum("anim.rotation_mode_convert", "mode", text=bpy.app.translations.pgettext_iface(pchan.bl_rna.properties["rotation_mode"].enum_items[pchan.rotation_mode].name))
             row.label(text="", icon='BLANK1')
 
             col = layout.column()

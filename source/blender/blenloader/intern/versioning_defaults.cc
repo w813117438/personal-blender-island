@@ -157,7 +157,7 @@ static void blo_update_defaults_screen(bScreen *screen,
     }
     else if (area->spacetype == SPACE_GRAPH) {
       SpaceGraph *sipo = static_cast<SpaceGraph *>(area->spacedata.first);
-      sipo->flag |= SIPO_SHOW_MARKERS;
+      sipo->flag |= SIPO_SHOW_MARKERS | SIPO_SELVHANDLESONLY | SIPO_SELVHANDLESONLY_INIT;
     }
     else if (area->spacetype == SPACE_NLA) {
       SpaceNla *snla = static_cast<SpaceNla *>(area->spacedata.first);

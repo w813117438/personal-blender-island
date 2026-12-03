@@ -2905,6 +2905,31 @@ static void ANIM_OT_channels_select_filter(wmOperatorType *ot)
 /** \name Select All Operator
  * \{ */
 
+/* Curve/key selection in the canvas must not change display focus. Snapshot channel-list
+ * selection only at the end of an explicit channel selection operator. */
+static void graph_channel_display_focus_update(bAnimContext *ac)
+{
+  if (ac->spacetype != SPACE_GRAPH) {
+    return;
+  }
+  ListBase channels = {nullptr, nullptr};
+  ANIM_animdata_filter(ac,
+                       &channels,
+                       ANIMFILTER_DATA_VISIBLE | ANIMFILTER_FCURVESONLY | ANIMFILTER_NODUPLIS,
+                       ac->data,
+                       eAnimCont_Types(ac->datatype));
+  LISTBASE_FOREACH (bAnimListElem *, ale, &channels) {
+    if (!ELEM(ale->type, ANIMTYPE_FCURVE, ANIMTYPE_NLACURVE)) {
+      continue;
+    }
+    FCurve *fcu = static_cast<FCurve *>(ale->data);
+    const bool selected = (fcu->flag & FCURVE_SELECTED) ||
+                          (fcu->grp && (fcu->grp->flag & AGRP_SELECTED));
+    SET_FLAG_FROM_TEST(fcu->flag, selected, FCURVE_GRAPH_CHANNEL_FOCUS);
+  }
+  ANIM_animdata_freelist(&channels);
+}
+
 static int animchannels_selectall_exec(bContext *C, wmOperator *op)
 {
   bAnimContext ac;
@@ -2934,6 +2959,7 @@ static int animchannels_selectall_exec(bContext *C, wmOperator *op)
       break;
   }
 
+  graph_channel_display_focus_update(&ac);
   /* send notifier that things have changed */
   WM_event_add_notifier(C, NC_ANIMATION | ND_ANIMCHAN | NA_SELECTED, nullptr);
 
@@ -3075,6 +3101,7 @@ static int animchannels_box_select_exec(bContext *C, wmOperator *op)
 
   /* apply box_select animation channels */
   box_select_anim_channels(&ac, &rect, selectmode);
+  graph_channel_display_focus_update(&ac);
 
   /* send notifier that things have changed */
   WM_event_add_notifier(C, NC_ANIMATION | ND_ANIMCHAN | NA_SELECTED, nullptr);
@@ -3815,7 +3842,7 @@ static int mouse_anim_channels(bContext *C,
   /* selectmode -1 is a special case for ActionGroups only,
    * which selects all of the channels underneath it only. */
   /* TODO: should this feature be extended to work with other channel types too? */
-  if ((selectmode == -1) && (ale->type != ANIMTYPE_GROUP)) {
+  if ((selectmode == -1) && !ELEM(ale->type, ANIMTYPE_GROUP, ANIMTYPE_FCURVE_PROPERTY)) {
     /* normal channels should not behave normally in this case */
     ANIM_animdata_freelist(&anim_data);
     return 0;
@@ -3862,6 +3889,18 @@ static int mouse_anim_channels(bContext *C,
     case ANIMTYPE_DSVOLUME:
       notifierFlags |= click_select_channel_dummy(ac, ale, selectmode);
       break;
+    case ANIMTYPE_FCURVE_PROPERTY: {
+      const bool selected = ANIM_channel_setting_get(ac, ale, ACHANNEL_SETTING_SELECT) > 0;
+      if (selectmode == SELECT_REPLACE) {
+        ANIM_anim_channels_select_set(ac, ACHANNEL_SETFLAG_CLEAR);
+      }
+      const bool select = selectmode != SELECT_SUBTRACT &&
+                          !(selectmode == SELECT_INVERT && selected);
+      ANIM_channel_setting_set(ac, ale, ACHANNEL_SETTING_SELECT,
+                               select ? ACHANNEL_SETFLAG_ADD : ACHANNEL_SETFLAG_CLEAR);
+      notifierFlags |= ND_ANIMCHAN | NA_SELECTED;
+      break;
+    }
     case ANIMTYPE_GROUP:
       notifierFlags |= click_select_channel_group(ac, ale, selectmode, filter);
       break;
@@ -3965,6 +4004,9 @@ static int animchannels_mouseclick_invoke(bContext *C, wmOperator *op, const wmE
 
   /* handle mouse-click in the relevant channel then */
   notifierFlags = mouse_anim_channels(C, &ac, channel_index, selectmode);
+  if (notifierFlags & NA_SELECTED) {
+    graph_channel_display_focus_update(&ac);
+  }
 
   /* set notifier that things have changed */
   WM_event_add_notifier(C, NC_ANIMATION | notifierFlags, nullptr);

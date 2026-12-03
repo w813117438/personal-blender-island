@@ -1,3 +1,6 @@
+#include "BKE_animsys.h"
+#include "BKE_lib_id.hh"
+#include "BKE_scene.hh"
 /* SPDX-FileCopyrightText: 2001-2002 NaN Holding BV. All rights reserved.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
@@ -9,13 +12,18 @@
 #include <cstdio>
 #include <cstring>
 
+#include <fmt/format.h>
+
 #include "MEM_guardedalloc.h"
 
 #include "BLI_blenlib.h"
 #include "BLI_dynstr.h"
 #include "BLI_math_matrix.h"
 #include "BLI_math_vector.h"
+#include "BLI_span.hh"
+#include "BLI_threads.h"
 #include "BLI_utildefines.h"
+#include "BLI_vector.hh"
 
 #include "BLT_translation.hh"
 
@@ -26,6 +34,7 @@
 #include "DNA_object_types.h"
 #include "DNA_scene_types.h"
 #include "DNA_text_types.h"
+#include "DNA_windowmanager_types.h"
 
 #include "BIK_api.h"
 #include "BKE_action.h"
@@ -45,6 +54,8 @@
 
 #ifdef WITH_PYTHON
 #  include "BPY_extern.h"
+#  include "BPY_extern_python.h"
+#  include "BPY_extern_run.h"
 #endif
 
 #include "WM_api.hh"
@@ -61,6 +72,7 @@
 
 #include "ANIM_action.hh"
 #include "ANIM_animdata.hh"
+#include "ANIM_keyframing.hh"
 
 #include "UI_interface.hh"
 #include "UI_resources.hh"
@@ -68,6 +80,366 @@
 #include "object_intern.hh"
 
 namespace blender::ed::object {
+
+void constraint_smart_influence_update(Main *bmain, Scene *scene, PointerRNA *ptr)
+{
+  auto *con = static_cast<bConstraint *>(ptr->data);
+  auto *data = static_cast<bSmartConstraint *>(con->data);
+  if (!(data->flag & SMART_CONSTRAINT_SWITCH_PENDING) || !scene) {
+    return;
+  }
+  data->flag &= ~SMART_CONSTRAINT_SWITCH_PENDING;
+  Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
+  Depsgraph *depsgraph = BKE_scene_get_depsgraph(scene, BKE_view_layer_default_view(scene));
+  if (!depsgraph || !data->tar || !ID_IS_EDITABLE(ob)) {
+    return;
+  }
+
+  bPoseChannel *owner_bone = nullptr;
+  int constraint_index = BLI_findindex(&ob->constraints, con);
+  if (constraint_index < 0 && ob->pose) {
+    LISTBASE_FOREACH (bPoseChannel *, pchan, &ob->pose->chanbase) {
+      constraint_index = BLI_findindex(&pchan->constraints, con);
+      if (constraint_index >= 0) {
+        owner_bone = pchan;
+        break;
+      }
+    }
+  }
+  if (constraint_index < 0) {
+    return;
+  }
+  const auto evaluated_constraint = [&]() -> bConstraint * {
+    Object *evaluated_ob = DEG_get_evaluated_object(depsgraph, ob);
+    if (owner_bone) {
+      bPoseChannel *pchan = BKE_pose_channel_find_name(evaluated_ob->pose, owner_bone->name);
+      return pchan ? static_cast<bConstraint *>(BLI_findlink(&pchan->constraints, constraint_index)) :
+                     nullptr;
+    }
+    return static_cast<bConstraint *>(BLI_findlink(&evaluated_ob->constraints, constraint_index));
+  };
+
+  const float requested = con->enforce;
+  bConstraint *evaluated_con = evaluated_constraint();
+  const float previous = evaluated_con && evaluated_con != con ? evaluated_con->enforce :
+                                                                data->previous_influence;
+  con->enforce = previous;
+  DEG_id_tag_update(&ob->id, ID_RECALC_SYNC_TO_EVAL | ID_RECALC_TRANSFORM);
+  BKE_scene_graph_update_tagged(depsgraph, bmain);
+  evaluated_con = evaluated_constraint();
+  const auto *evaluated = evaluated_con && evaluated_con->type == CONSTRAINT_TYPE_SMART ?
+                              static_cast<bSmartConstraint *>(evaluated_con->data) :
+                              nullptr;
+  if (!evaluated || !(evaluated->flag & SMART_CONSTRAINT_CACHE_VALID)) {
+    con->enforce = previous;
+    return;
+  }
+
+  float input_inverse[4][4], target_inverse[4][4];
+  if (!invert_m4_m4(input_inverse, evaluated->input_matrix) ||
+      !invert_m4_m4(target_inverse, evaluated->target_matrix))
+  {
+    con->enforce = previous;
+    return;
+  }
+  auto *binding = MEM_cnew<bSmartConstraintBinding>(__func__);
+  mul_m4_m4m4(binding->offset, evaluated->output_matrix, input_inverse);
+  copy_m4_m4(binding->target_inverse, target_inverse);
+  binding->frame = BKE_scene_frame_get(scene);
+  binding->influence = requested;
+
+  /* A snapshot index only has meaning for this constraint's own binding list. Do not let an
+   * automatically inserted key change another object's shared Action to an unknown snapshot. */
+  if (ob->adt && ob->adt->action && ob->adt->action->id.us > 1) {
+    bAction *source = ob->adt->action;
+    ob->adt->action = reinterpret_cast<bAction *>(BKE_id_copy(bmain, &source->id));
+    id_us_min(&source->id);
+  }
+
+  /* Key the snapshot selector, not its matrix components: interpolation must never mix bindings.
+   * Keeping this alongside Influence also makes editing and retiming switches explicit. */
+  const auto insert_switch = [&](const float frame) {
+    animrig::CombinedKeyingResult result;
+    const AnimationEvalContext eval_context = BKE_animsys_eval_context_construct(depsgraph, frame);
+    for (const char *name : {"binding_index", "influence"}) {
+      const auto path = RNA_path_from_ID_to_property(ptr, RNA_struct_find_property(ptr, name));
+      if (path) {
+        result.merge(animrig::insert_keyframe(bmain, ob->id, "Smart Constraint", path->c_str(),
+                                             -1, &eval_context, BEZT_KEYTYPE_KEYFRAME, INSERTKEY_NOFLAGS));
+      }
+    }
+    return result;
+  };
+  if (BLI_listbase_count(&data->bindings) == 1 &&
+      static_cast<bSmartConstraintBinding *>(data->bindings.first)->frame < binding->frame)
+  {
+    con->enforce = static_cast<bSmartConstraintBinding *>(data->bindings.first)->influence;
+    data->binding_index = 0;
+    insert_switch(static_cast<bSmartConstraintBinding *>(data->bindings.first)->frame);
+  }
+  const int old_index = data->binding_index;
+  data->binding_index = BLI_listbase_count(&data->bindings);
+  BLI_addtail(&data->bindings, binding);
+  con->enforce = requested;
+  const auto result = insert_switch(binding->frame);
+  if (result.get_count(animrig::SingleKeyingResult::SUCCESS) != 2) {
+    /* Refuse to leave an unrecorded switch in a non-keyable action. */
+    BLI_remlink(&data->bindings, binding);
+    MEM_freeN(binding);
+    data->binding_index = old_index;
+    con->enforce = previous;
+  }
+  else {
+    /* Switches default to stepped keys. Intermediate influence values still blend target motion;
+     * animators can explicitly choose another interpolation on the influence channel. */
+    const std::optional<std::string> influence_path = RNA_path_from_ID_to_property(
+        ptr, RNA_struct_find_property(ptr, "influence"));
+    const std::optional<std::string> binding_path = RNA_path_from_ID_to_property(
+        ptr, RNA_struct_find_property(ptr, "binding_index"));
+    if (influence_path && ob->adt && ob->adt->action) {
+      LISTBASE_FOREACH (FCurve *, fcu, &ob->adt->action->curves) {
+        const bool is_binding = binding_path && *binding_path == fcu->rna_path;
+        if (*influence_path == fcu->rna_path || is_binding) {
+          for (int i = 0; i < fcu->totvert; i++) {
+            if (fcu->bezt && (is_binding || fcu->bezt[i].vec[1][0] == binding->frame ||
+                             fcu->bezt[i].vec[1][0] == static_cast<bSmartConstraintBinding *>(data->bindings.first)->frame))
+            {
+              fcu->bezt[i].ipo = BEZT_IPO_CONST;
+            }
+          }
+        }
+      }
+    }
+  }
+  data->flag &= ~SMART_CONSTRAINT_SWITCH_PENDING;
+  DEG_id_tag_update(&ob->id, ID_RECALC_ANIMATION | ID_RECALC_TRANSFORM | ID_RECALC_SYNC_TO_EVAL);
+  WM_main_add_notifier(NC_ANIMATION | ND_KEYFRAME | NA_ADDED, nullptr);
+}
+
+#ifdef WITH_PYTHON
+namespace {
+
+struct ChildOfPendingSwitch {
+  const Object *ob = nullptr;
+  const bConstraint *con = nullptr;
+  float previous_influence = 0.0f;
+  bool had_fcurve = false;
+  Vector<BezTriple> previous_bezt;
+};
+
+bool g_childof_space_switch_active = false;
+ChildOfPendingSwitch g_pending_childof;
+
+}  // namespace
+#endif
+
+void constraint_childof_influence_pre_set(PointerRNA *ptr, const float previous_influence)
+{
+#ifdef WITH_PYTHON
+  if (g_childof_space_switch_active || !BLI_thread_is_main() || !ptr || !ptr->owner_id ||
+      !ptr->data)
+  {
+    return;
+  }
+  Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
+  auto *con = static_cast<bConstraint *>(ptr->data);
+  auto *data = static_cast<bChildOfConstraint *>(con->data);
+  if (!ID_IS_EDITABLE(ob) || !data || !data->tar || (con->flag & CONSTRAINT_OFF) ||
+      (data->flag & CHILDOF_SET_INVERSE))
+  {
+    g_pending_childof = {};
+    return;
+  }
+
+  ChildOfPendingSwitch snapshot;
+  snapshot.ob = ob;
+  snapshot.con = con;
+  snapshot.previous_influence = previous_influence;
+  if (PropertyRNA *inf_prop = RNA_struct_find_property(ptr, "influence")) {
+    if (const std::optional<std::string> inf_path = RNA_path_from_ID_to_property(ptr, inf_prop)) {
+      if (ob->adt && ob->adt->action) {
+        LISTBASE_FOREACH (FCurve *, fcu, &ob->adt->action->curves) {
+          if (fcu->rna_path && *inf_path == fcu->rna_path && fcu->array_index == 0) {
+            snapshot.had_fcurve = true;
+            if (fcu->bezt && fcu->totvert > 0) {
+              snapshot.previous_bezt = Span<BezTriple>(fcu->bezt, fcu->totvert);
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+  g_pending_childof = std::move(snapshot);
+#else
+  UNUSED_VARS(ptr, previous_influence);
+#endif
+}
+
+void constraint_childof_influence_update(Main *bmain, Scene *scene, PointerRNA *ptr)
+{
+#ifdef WITH_PYTHON
+  if (g_childof_space_switch_active || !bmain || !scene || !BLI_thread_is_main() || !ptr ||
+      !ptr->owner_id || !ptr->data)
+  {
+    return;
+  }
+  Object *ob = reinterpret_cast<Object *>(ptr->owner_id);
+  auto *con = static_cast<bConstraint *>(ptr->data);
+  if (g_pending_childof.ob != ob || g_pending_childof.con != con) {
+    return;
+  }
+  ChildOfPendingSwitch pending = std::move(g_pending_childof);
+  g_pending_childof = {};
+
+  const float requested = con->enforce;
+  if (requested == pending.previous_influence || !ID_IS_EDITABLE(ob)) {
+    return;
+  }
+
+  const bool from_python = BPY_python_has_active_frame();
+
+  g_childof_space_switch_active = true;
+  bContext *C = CTX_create();
+  CTX_data_main_set(C, bmain);
+  if (wmWindowManager *wm = static_cast<wmWindowManager *>(bmain->wm.first)) {
+    CTX_wm_manager_set(C, wm);
+    wmWindow *target_win = nullptr;
+    LISTBASE_FOREACH (wmWindow *, win, &wm->windows) {
+      if (WM_window_get_active_scene(win) == scene) {
+        target_win = win;
+        if (win->active) {
+          break;
+        }
+      }
+    }
+    if (!target_win) {
+      target_win = static_cast<wmWindow *>(wm->windows.first);
+    }
+    if (target_win) {
+      CTX_wm_window_set(C, target_win);
+      CTX_wm_screen_set(C, WM_window_get_active_screen(target_win));
+    }
+  }
+  CTX_data_scene_set(C, scene);
+
+  const std::string check_expr = fmt::format(
+      "int(bool((_m := __import__('sys').modules.get('bl_operators.island_space_switch')) and "
+      "_m._can_auto_switch_childof({}, {}, {})))",
+      uintptr_t(ob),
+      uintptr_t(con),
+      from_python ? "True" : "False");
+  intptr_t can_switch = 0;
+  const bool check_ok = BPY_run_string_as_intptr(
+      C, nullptr, check_expr.c_str(), nullptr, &can_switch);
+  if (check_ok && can_switch == 1) {
+    /* Revert any premature keyframe inserted by apply_but_autokey before sampling pre-switch pose. */
+    FCurve *mutated_fcu = nullptr;
+    Vector<BezTriple> autokey_backup;
+    bool autokey_created_fcu = false;
+    if (PropertyRNA *inf_prop = RNA_struct_find_property(ptr, "influence")) {
+      if (const std::optional<std::string> inf_path = RNA_path_from_ID_to_property(ptr, inf_prop)) {
+        if (ob->adt && ob->adt->action) {
+          LISTBASE_FOREACH (FCurve *, fcu, &ob->adt->action->curves) {
+            if (fcu->rna_path && *inf_path == fcu->rna_path && fcu->array_index == 0) {
+              mutated_fcu = fcu;
+              break;
+            }
+          }
+          if (mutated_fcu) {
+            if (mutated_fcu->bezt && mutated_fcu->totvert > 0) {
+              autokey_backup = Span<BezTriple>(mutated_fcu->bezt, mutated_fcu->totvert);
+            }
+            if (!pending.had_fcurve) {
+              autokey_created_fcu = true;
+              bActionGroup *grp = mutated_fcu->grp;
+              action_groups_remove_channel(ob->adt->action, mutated_fcu);
+              if (grp && BLI_listbase_is_empty(&grp->channels)) {
+                BLI_freelinkN(&ob->adt->action->groups, grp);
+              }
+              BKE_fcurve_free(mutated_fcu);
+              mutated_fcu = nullptr;
+            }
+            else {
+              BKE_fcurve_active_keyframe_set(mutated_fcu, nullptr);
+              MEM_SAFE_FREE(mutated_fcu->bezt);
+              mutated_fcu->totvert = pending.previous_bezt.size();
+              if (mutated_fcu->totvert > 0) {
+                mutated_fcu->bezt = static_cast<BezTriple *>(
+                    MEM_calloc_arrayN(mutated_fcu->totvert, sizeof(BezTriple), "beztriple"));
+                memcpy(mutated_fcu->bezt,
+                       pending.previous_bezt.data(),
+                       sizeof(BezTriple) * mutated_fcu->totvert);
+              }
+            }
+          }
+        }
+      }
+    }
+
+    con->enforce = pending.previous_influence;
+    DEG_id_tag_update(
+        &ob->id,
+        ID_RECALC_TRANSFORM | ID_RECALC_SYNC_TO_EVAL |
+            (ob->type == OB_ARMATURE ? ID_RECALC_GEOMETRY : 0));
+
+    const std::string exec_expr = fmt::format(
+        "int(bool(__import__('sys').modules['bl_operators.island_space_switch']"
+        "._execute_auto_childof_switch({}, {}, {:.9g}, {:.9g}, {})))",
+        uintptr_t(ob),
+        uintptr_t(con),
+        pending.previous_influence,
+        requested,
+        pending.had_fcurve ? "True" : "False");
+    intptr_t switched = 0;
+    const bool exec_ok = BPY_run_string_as_intptr(
+        C, nullptr, exec_expr.c_str(), nullptr, &switched);
+    if (!exec_ok || switched != 1) {
+      con->enforce = requested;
+      if (autokey_created_fcu && !autokey_backup.is_empty() && ob->adt && ob->adt->action) {
+        if (PropertyRNA *inf_prop = RNA_struct_find_property(ptr, "influence")) {
+          if (const std::optional<std::string> inf_path =
+                  RNA_path_from_ID_to_property(ptr, inf_prop))
+          {
+            const AnimationEvalContext eval_ctx = BKE_animsys_eval_context_construct(
+                BKE_scene_get_depsgraph(scene, BKE_view_layer_default_view(scene)),
+                BKE_scene_frame_get(scene));
+            animrig::insert_keyframe(bmain,
+                                     ob->id,
+                                     nullptr,
+                                     inf_path->c_str(),
+                                     -1,
+                                     &eval_ctx,
+                                     BEZT_KEYTYPE_KEYFRAME,
+                                     INSERTKEY_NOFLAGS);
+          }
+        }
+      }
+      else if (mutated_fcu) {
+        BKE_fcurve_active_keyframe_set(mutated_fcu, nullptr);
+        MEM_SAFE_FREE(mutated_fcu->bezt);
+        mutated_fcu->totvert = autokey_backup.size();
+        if (mutated_fcu->totvert > 0) {
+          mutated_fcu->bezt = static_cast<BezTriple *>(
+              MEM_calloc_arrayN(mutated_fcu->totvert, sizeof(BezTriple), "beztriple"));
+          memcpy(mutated_fcu->bezt, autokey_backup.data(), sizeof(BezTriple) * mutated_fcu->totvert);
+        }
+      }
+    }
+    else {
+      DEG_id_tag_update(
+          &ob->id,
+          ID_RECALC_ANIMATION | ID_RECALC_TRANSFORM | ID_RECALC_GEOMETRY | ID_RECALC_SYNC_TO_EVAL);
+      WM_main_add_notifier(NC_ANIMATION | ND_KEYFRAME | NA_ADDED, nullptr);
+    }
+  }
+
+  CTX_free(C);
+  g_childof_space_switch_active = false;
+#else
+  UNUSED_VARS(bmain, scene, ptr);
+#endif
+}
 
 /* ------------------------------------------------------------------- */
 /** \name Constraint Data Accessors
