@@ -1107,10 +1107,22 @@ static bAnimChannelType ACF_FCURVE = {
 static void acf_property_name(bAnimListElem *ale, char *name)
 {
   const FCurve *fcu = static_cast<const FCurve *>(ale->data);
+  if (ELEM(nullptr, fcu, fcu->rna_path)) {
+    BLI_strncpy(name, RPT_("<invalid>"), ANIM_CHAN_NAME_SIZE);
+    return;
+  }
   const char *property = strrchr(fcu->rna_path, '.');
   property = property ? property + 1 : fcu->rna_path;
   const char *label = STREQ(property, "location") ? "Location" :
-                      STREQ(property, "scale") ? "Scale" : "Rotation";
+                      STREQ(property, "scale")    ? "Scale" :
+                                                    "Rotation";
+  char bone_name[256];
+  if (BLI_str_quoted_substr(fcu->rna_path, "pose.bones[", bone_name, sizeof(bone_name)) &&
+      (fcu->grp == nullptr || !STREQ(fcu->grp->name, bone_name)))
+  {
+    BLI_snprintf(name, ANIM_CHAN_NAME_SIZE, "%s (%s)", IFACE_(label), bone_name);
+    return;
+  }
   BLI_strncpy(name, IFACE_(label), ANIM_CHAN_NAME_SIZE);
 }
 
