@@ -9,6 +9,7 @@ from struct import pack, unpack
 import bpy
 from bpy.props import EnumProperty, IntProperty, PointerProperty
 from bpy.types import Operator, PropertyGroup
+from bl_operators.island_anim_layers import is_identity_nla_tweak, is_managed_layer_object
 
 
 MODES = (
@@ -114,7 +115,8 @@ def collect_curves(context, scope):
     for owner in owners:
         adt = getattr(owner, 'animation_data', None)
         if adt and adt.action in actions and adt.use_tweak_mode:
-            raise InbetweenError('请先退出 NLA 微调模式，再调整中间帧')
+            if not (is_managed_layer_object(owner) and is_identity_nla_tweak(adt)):
+                raise InbetweenError('请先退出 NLA 微调模式，再调整中间帧')
     return list(curves.values())
 
 

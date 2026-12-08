@@ -144,6 +144,11 @@ add_blender_test(
 )
 
 add_blender_test(
+  island_animation_layers
+  --python ${CMAKE_CURRENT_LIST_DIR}/animation_layers.py
+)
+
+add_blender_test(
   script_load_keymap
   --python ${CMAKE_CURRENT_LIST_DIR}/bl_keymap_completeness.py
 )

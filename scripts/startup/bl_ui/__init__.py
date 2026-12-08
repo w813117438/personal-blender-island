@@ -91,6 +91,7 @@ _modules = [
     "space_view3d",
     "space_view3d_toolbar",
     "space_view3d_island_picker",
+    "space_island_anim_layers",
     "space_island_inbetween",
     "space_island_space_switch",
 

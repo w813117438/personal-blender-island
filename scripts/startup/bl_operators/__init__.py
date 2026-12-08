@@ -17,6 +17,7 @@ _modules = [
     "island_finger_picker",
     "island_inbetween",
     "island_space_switch",
+    "island_anim_layers",
     "assets",
     "bone_selection_sets",
     "clip",
@@ -71,12 +72,14 @@ def register():
     island_finger_picker.register()
     island_inbetween.register()
     island_space_switch.register()
+    island_anim_layers.register()
 
 
 def unregister():
     from bpy.utils import unregister_class
     from . import bone_selection_sets
 
+    island_anim_layers.unregister()
     island_space_switch.unregister()
     island_inbetween.unregister()
     island_finger_picker.unregister()

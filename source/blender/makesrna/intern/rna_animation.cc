@@ -219,6 +219,29 @@ static void rna_AnimData_tweakmode_set(PointerRNA *ptr, const bool value)
   }
 }
 
+static void rna_AnimData_tweak_upper_stack_set(PointerRNA *ptr, const bool value)
+{
+  AnimData *adt = (AnimData *)ptr->data;
+  if (value) {
+    adt->flag |= ADT_NLA_EVAL_UPPER_TRACKS;
+  }
+  else {
+    adt->flag &= ~ADT_NLA_EVAL_UPPER_TRACKS;
+  }
+
+  /* Keep upper-track evaluation flags synchronized if already in tweak mode. */
+  if ((adt->flag & ADT_NLA_EDIT_ON) && adt->act_track != nullptr) {
+    for (NlaTrack *nlt = adt->act_track->next; nlt != nullptr; nlt = nlt->next) {
+      if (value) {
+        nlt->flag &= ~NLATRACK_DISABLED;
+      }
+      else {
+        nlt->flag |= NLATRACK_DISABLED;
+      }
+    }
+  }
+}
+
 /**
  * This is used to avoid the check for NLA tracks when enabling tweak
  * mode while loading overrides. This is necessary because the normal
@@ -896,6 +919,58 @@ static void rna_NlaTrack_remove(
   DEG_id_tag_update_ex(bmain, id, ID_RECALC_ANIMATION | ID_RECALC_SYNC_TO_EVAL);
 }
 
+static void rna_NlaTrack_move(ID *id,
+                              AnimData *adt,
+                              Main *bmain,
+                              bContext *C,
+                              ReportList *reports,
+                              int from_index,
+                              int to_index)
+{
+  if (adt->flag & ADT_NLA_EDIT_ON) {
+    BKE_report(reports, RPT_ERROR, "Cannot reorder NLA tracks while in tweak mode");
+    return;
+  }
+  const int count = BLI_listbase_count(&adt->nla_tracks);
+  if (from_index < 0 || from_index >= count || to_index < 0 || to_index >= count) {
+    BKE_reportf(reports,
+                RPT_ERROR,
+                "NlaTrack move index out of range (%d -> %d, count=%d)",
+                from_index,
+                to_index,
+                count);
+    return;
+  }
+  if (from_index == to_index) {
+    return;
+  }
+
+  NlaTrack *track = static_cast<NlaTrack *>(BLI_findlink(&adt->nla_tracks, from_index));
+  if (track == nullptr) {
+    return;
+  }
+  if (ID_IS_OVERRIDE_LIBRARY(id) && !(track->flag & NLATRACK_OVERRIDELIBRARY_LOCAL)) {
+    BKE_reportf(reports,
+                RPT_ERROR,
+                "Cannot reorder non-local override NlaTrack '%s'",
+                track->name);
+    return;
+  }
+
+  BLI_remlink(&adt->nla_tracks, track);
+  NlaTrack *target = static_cast<NlaTrack *>(BLI_findlink(&adt->nla_tracks, to_index));
+  if (target != nullptr) {
+    BLI_insertlinkbefore(&adt->nla_tracks, target, track);
+  }
+  else {
+    BLI_addtail(&adt->nla_tracks, track);
+  }
+
+  WM_event_add_notifier(C, NC_ANIMATION | ND_NLA | NA_EDITED, nullptr);
+  DEG_relations_tag_update(bmain);
+  DEG_id_tag_update_ex(bmain, id, ID_RECALC_ANIMATION | ID_RECALC_SYNC_TO_EVAL);
+}
+
 static PointerRNA rna_NlaTrack_active_get(PointerRNA *ptr)
 {
   AnimData *adt = (AnimData *)ptr->data;
@@ -1499,6 +1574,17 @@ static void rna_api_animdata_nla_tracks(BlenderRNA *brna, PropertyRNA *cprop)
   RNA_def_parameter_flags(parm, PROP_NEVER_NULL, PARM_REQUIRED | PARM_RNAPTR);
   RNA_def_parameter_clear_flags(parm, PROP_THICK_WRAP, ParameterFlag(0));
 
+  func = RNA_def_function(srna, "move", "rna_NlaTrack_move");
+  RNA_def_function_flag(func,
+                        FUNC_USE_SELF_ID | FUNC_USE_REPORTS | FUNC_USE_MAIN | FUNC_USE_CONTEXT);
+  RNA_def_function_ui_description(func, "Move an NLA Track to a new index");
+  parm = RNA_def_int(
+      func, "from_index", 0, 0, INT_MAX, "From Index", "Index of the NLA Track to move", 0, INT_MAX);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+  parm = RNA_def_int(
+      func, "to_index", 0, 0, INT_MAX, "To Index", "Target index for the NLA Track", 0, INT_MAX);
+  RNA_def_parameter_flags(parm, PropertyFlag(0), PARM_REQUIRED);
+
   prop = RNA_def_property(srna, "active", PROP_POINTER, PROP_NONE);
   RNA_def_property_struct_type(prop, "NlaTrack");
   RNA_def_property_pointer_funcs(
@@ -1678,8 +1764,17 @@ static void rna_def_animdata(BlenderRNA *brna)
   RNA_def_property_boolean_funcs(prop, nullptr, "rna_AnimData_tweakmode_set");
   RNA_def_property_ui_text(
       prop, "Use NLA Tweak Mode", "Whether to enable or disable tweak mode in NLA");
-  RNA_def_property_update(prop, NC_ANIMATION | ND_NLA, "rna_AnimData_update");
+  RNA_def_property_update(prop, NC_ANIMATION | ND_NLA | ND_NLA_ACTCHANGE, "rna_AnimData_update");
   RNA_def_property_override_funcs(prop, nullptr, nullptr, "rna_AnimData_tweakmode_override_apply");
+
+  prop = RNA_def_property(srna, "use_tweak_upper_stack", PROP_BOOLEAN, PROP_NONE);
+  RNA_def_property_boolean_sdna(prop, nullptr, "flag", ADT_NLA_EVAL_UPPER_TRACKS);
+  RNA_def_property_boolean_funcs(prop, nullptr, "rna_AnimData_tweak_upper_stack_set");
+  RNA_def_property_ui_text(
+      prop,
+      "Evaluate Upper Stack in Tweak Mode",
+      "Evaluate NLA tracks above the tweaked strip while in tweak mode");
+  RNA_def_property_update(prop, NC_ANIMATION | ND_NLA | NA_EDITED, "rna_AnimData_update");
 
   prop = RNA_def_property(srna, "use_pin", PROP_BOOLEAN, PROP_NONE);
   RNA_def_property_flag(prop, PROP_NO_DEG_UPDATE);
