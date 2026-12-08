@@ -4,22 +4,24 @@
 from __future__ import annotations
 
 import math
-import re
 
 import bpy
 from bpy.props import EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 from bpy.types import Operator, PropertyGroup
-from mathutils import Quaternion
+from bl_operators.island_anim_layers_merge import build_merged_action, group_name_for_path
 
 
 LAYER_FLAG_PROP = "island_anim_layers_enabled"
 BASE_LAYER_NAME = "BaseAnimation"
-_BONE_PATH_RE = re.compile(r'^pose\.bones\["((?:\\.|[^"\\])+)"\]\.')
 _KEY_EPS = 1e-3
 
 LAYER_MODES = (
     ('COMBINE', '叠加 (Additive)', '与下层动画叠加混合（位移相加、缩放相乘、旋转复合）'),
     ('REPLACE', '覆盖 (Override)', '按层权重覆盖下层动画'),
+)
+MERGE_MODES = (
+    ('SMART', '智能合并', '未改动通道无损保留原曲线，常量偏移不增帧，多帧混合智能保留稀疏贝塞尔关键帧'),
+    ('BAKE', '逐帧烘焙', '按整帧逐帧烘焙全部通道（适合导出游戏引擎前使用）'),
 )
 
 
@@ -351,12 +353,7 @@ def set_strip_weight(context, ob, strip, value: float, *, force_key: bool = Fals
 
 
 def _group_name_for_path(data_path: str) -> str:
-    match = _BONE_PATH_RE.match(data_path)
-    if match:
-        return match.group(1).replace('\\"', '"').replace('\\\\', '\\')
-    if data_path in {"location", "rotation_euler", "rotation_quaternion", "rotation_axis_angle", "scale"}:
-        return "Object Transforms"
-    return ""
+    return group_name_for_path(data_path)
 
 
 def _identity_values_for_property(prop_name: str, blend_type: str):
@@ -456,60 +453,6 @@ def _reset_transform_channels_to_identity(ob, channels, blend_type: str):
             continue
 
 
-def _read_channel_values(ob, data_path: str, indices):
-    try:
-        resolved = ob.path_resolve(data_path)
-    except Exception:
-        return None
-    if hasattr(resolved, "__len__") and not isinstance(resolved, (str, bytes)):
-        return [float(resolved[i]) for i in indices]
-    return [float(resolved)]
-
-
-def _sample_channels_on_frames(context, ob, channels, frame_start: int, frame_end: int):
-    scene = context.scene
-    frames = list(range(frame_start, frame_end + 1))
-    samples = {(path, idx): [] for path, indices, _ in channels for idx in indices}
-    prev_quats = {}
-
-    for frame in frames:
-        scene.frame_set(frame)
-        for path, indices, _ in channels:
-            vals = _read_channel_values(ob, path, indices)
-            if vals is None:
-                continue
-            prop = path.rsplit('.', 1)[-1]
-            if prop == "rotation_quaternion" and len(vals) == 4:
-                q = Quaternion(vals)
-                if q.magnitude > 1e-8:
-                    q.normalize()
-                prev_q = prev_quats.get(path)
-                if prev_q is not None and q.dot(prev_q) < 0.0:
-                    q = -q
-                prev_quats[path] = q.copy()
-                vals = [q.w, q.x, q.y, q.z]
-            for idx, val in zip(indices, vals):
-                samples[(path, idx)].append((float(frame), val))
-    return samples
-
-
-def _write_sampled_action(action_name: str, channels, samples):
-    act = bpy.data.actions.new(action_name)
-    for path, indices, group_name in channels:
-        for idx in indices:
-            pts = samples.get((path, idx))
-            if not pts:
-                continue
-            fc = act.fcurves.new(path, index=idx, action_group=group_name)
-            fc.keyframe_points.add(len(pts))
-            for kp, (frame, val) in zip(fc.keyframe_points, pts):
-                kp.co = (frame, val)
-                kp.interpolation = 'LINEAR'
-            fc.update()
-    act.update_tag()
-    return act
-
-
 def _strip_has_constant_full_influence(strip) -> bool:
     if strip is None:
         return False
@@ -572,6 +515,12 @@ class IslandAnimLayerSettings(PropertyGroup):
         subtype='FACTOR',
         get=_get_active_weight_proxy,
         set=_set_active_weight_proxy,
+    )
+    merge_mode: EnumProperty(
+        name="合并方式",
+        description="选择向下合并与全部合并时保留稀疏贝塞尔曲线（智能合并）或逐帧烘焙",
+        items=MERGE_MODES,
+        default='SMART',
     )
 
 
@@ -909,10 +858,12 @@ class ANIM_OT_island_layer_zero_key(Operator):
 
 
 class ANIM_OT_island_layer_merge_down(Operator):
-    """将当前动画层向下合并到紧邻的下一层（保留骨骼分组与精确混合结果）"""
+    """将当前动画层向下合并到紧邻的下一层（默认智能合并，保留稀疏贝塞尔关键帧与骨骼分组）"""
     bl_idname = "anim.island_layer_merge_down"
     bl_label = "向下合并"
     bl_options = {'REGISTER', 'UNDO'}
+
+    merge_mode: EnumProperty(name="合并方式", items=MERGE_MODES, default='SMART')
 
     @classmethod
     def poll(cls, context):
@@ -922,6 +873,11 @@ class ANIM_OT_island_layer_merge_down(Operator):
             return False
         idx = get_active_layer_index(ob)
         return idx >= 1 and idx < len(adt.nla_tracks)
+
+    def invoke(self, context, event):
+        if not self.properties.is_property_set("merge_mode"):
+            self.merge_mode = context.scene.island_anim_layers.merge_mode
+        return self.execute(context)
 
     def execute(self, context):
         ob = context.object
@@ -963,8 +919,15 @@ class ANIM_OT_island_layer_merge_down(Operator):
                 if below_strip.blend_type == 'COMBINE':
                     _reset_transform_channels_to_identity(ob, channels, 'COMBINE')
 
-                samples = _sample_channels_on_frames(context, ob, channels, f_start, f_end)
-                merged_action = _write_sampled_action(f"{below_strip.action.name}_Merged", channels, samples)
+                merged_action = build_merged_action(
+                    context,
+                    ob,
+                    f"{below_strip.action.name}_Merged",
+                    (below_strip, top_strip),
+                    f_start,
+                    f_end,
+                    smart=(self.merge_mode == 'SMART'),
+                )
                 below_strip.action = merged_action
                 below_strip.use_animated_influence = True
                 inf_fc = get_influence_fcurve(below_strip, create=False)
@@ -973,7 +936,7 @@ class ANIM_OT_island_layer_merge_down(Operator):
                         inf_fc.keyframe_points.remove(inf_fc.keyframe_points[-1])
                     inf_fc.update()
                 below_strip.influence = 1.0
-                sync_strip_identity_bounds(below_strip)
+                sync_strip_identity_bounds(below_strip, scene=scene)
         finally:
             for t, orig_mute, orig_solo in saved_states:
                 t.mute = orig_mute
@@ -990,16 +953,23 @@ class ANIM_OT_island_layer_merge_down(Operator):
 
 
 class ANIM_OT_island_layer_bake_all(Operator):
-    """将全部有效动画层烘焙合并为单个干净 Action 并退出动画层模式（方便导出）"""
+    """将全部有效动画层合并为单个干净 Action 并退出动画层模式（支持智能合并与逐帧烘焙）"""
     bl_idname = "anim.island_layer_bake_all"
-    bl_label = "全部烘焙为单动作"
+    bl_label = "全部合并 / 烘焙"
     bl_options = {'REGISTER', 'UNDO'}
+
+    merge_mode: EnumProperty(name="合并方式", items=MERGE_MODES, default='SMART')
 
     @classmethod
     def poll(cls, context):
         ob = context.object
         adt = getattr(ob, "animation_data", None) if ob is not None else None
         return ob is not None and ob.is_editable and adt is not None and len(adt.nla_tracks) > 0
+
+    def invoke(self, context, event):
+        if not self.properties.is_property_set("merge_mode"):
+            self.merge_mode = context.scene.island_anim_layers.merge_mode
+        return self.execute(context)
 
     def execute(self, context):
         ob = context.object
@@ -1013,7 +983,7 @@ class ANIM_OT_island_layer_bake_all(Operator):
         for t in eval_tracks:
             strip = get_primary_strip(t)
             if strip is None:
-                self.report({'WARNING'}, f"轨道“{t.name}”不是单条动作动画层，请先在 NLA 中整理后再烘焙")
+                self.report({'WARNING'}, f"轨道“{t.name}”不是单条动作动画层，请先在 NLA 中整理后再合并")
                 return {'CANCELLED'}
             eval_strips.append(strip)
 
@@ -1023,23 +993,31 @@ class ANIM_OT_island_layer_bake_all(Operator):
 
         # Fast-path: single active base layer at constant full weight preserves original Bezier curves losslessly.
         if (
-            len(eval_strips) == 1
+            self.merge_mode == 'SMART'
+            and len(eval_strips) == 1
             and eval_strips[0].blend_type == 'REPLACE'
             and _strip_has_constant_full_influence(eval_strips[0])
         ):
             baked_action = eval_strips[0].action.copy()
-            baked_action.name = f"{ob.name}_Baked"
+            baked_action.name = f"{ob.name}_Merged"
         else:
             channels = _collect_action_channels([s.action for s in eval_strips])
             if not channels:
-                baked_action = bpy.data.actions.new(f"{ob.name}_Baked")
+                baked_action = bpy.data.actions.new(f"{ob.name}_Merged")
             else:
                 f_start, f_end = _collect_frame_bounds(eval_strips, scene)
                 try:
-                    samples = _sample_channels_on_frames(context, ob, channels, f_start, f_end)
+                    baked_action = build_merged_action(
+                        context,
+                        ob,
+                        f"{ob.name}_{'Merged' if self.merge_mode == 'SMART' else 'Baked'}",
+                        eval_strips,
+                        f_start,
+                        f_end,
+                        smart=(self.merge_mode == 'SMART'),
+                    )
                 finally:
                     scene.frame_set(orig_frame, subframe=orig_subframe)
-                baked_action = _write_sampled_action(f"{ob.name}_Baked", channels, samples)
 
         for t in list(adt.nla_tracks):
             adt.nla_tracks.remove(t)

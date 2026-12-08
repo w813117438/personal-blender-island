@@ -267,14 +267,16 @@ class AnimationLayersTest(unittest.TestCase):
         for f in (10, 15, 20, 25, 30):
             self.assertLess((self._eval_bone_loc(f) - ref_locs[f]).length, 1e-3)
 
-        # Merge Add1 down into BaseAnimation (COMBINE -> REPLACE)
+        # Merge Add1 down into BaseAnimation (COMBINE -> REPLACE, default SMART mode)
         self.assertEqual(bpy.ops.anim.island_layer_merge_down(), {'FINISHED'})
         self.assertEqual([t.name for t in self.arm.animation_data.nla_tracks], ["BaseAnimation"])
         for f in (10, 15, 20, 25, 30):
             self.assertLess((self._eval_bone_loc(f) - ref_locs[f]).length, 1e-3)
             q_now = self._eval_bone_quat(f)
-            self.assertAlmostEqual(q_now.magnitude, 1.0, places=3)
             self.assertGreater(abs(q_now.normalized().dot(ref_quats[f].normalized())), 0.9999)
+        # Untouched quaternion channel must stay at original 2 sparse keys (not baked to 21!)
+        base_act = self.arm.animation_data.nla_tracks[0].strips[0].action
+        self.assertEqual(len(base_act.fcurves.find('pose.bones["Arm.L"].rotation_quaternion', index=0).keyframe_points), 2)
 
         # Guard: Override layer directly above an Additive layer refuses unsafe Merge Down
         bpy.ops.anim.island_layer_add(mode='COMBINE', name="AddBottom")
@@ -295,15 +297,16 @@ class AnimationLayersTest(unittest.TestCase):
         ref_locs = {f: self._eval_bone_loc(f) for f in range(10, 31, 5)}
         ref_quats = {f: self._eval_bone_quat(f) for f in range(10, 31, 5)}
 
-        self.assertEqual(bpy.ops.anim.island_layer_bake_all(), {'FINISHED'})
+        self.assertEqual(bpy.ops.anim.island_layer_bake_all(merge_mode='BAKE'), {'FINISHED'})
         adt = self.arm.animation_data
         self.assertEqual(len(adt.nla_tracks), 0)
         self.assertFalse(adt.use_tweak_mode)
         self.assertIsNotNone(adt.action)
         self.assertNotIn("island_anim_layers_enabled", self.arm)
 
-        # Verify bone group preserved and pose matches across frames
+        # Verify bone group preserved, dense bake produced 21 unit-quat keys, and pose matches
         self.assertIn("Arm.L", adt.action.groups)
+        self.assertEqual(len(adt.action.fcurves.find('pose.bones["Arm.L"].location', index=2).keyframe_points), 21)
         for fc in adt.action.fcurves:
             self.assertIsNotNone(fc.group)
             self.assertEqual(fc.group.name, "Arm.L")
@@ -312,6 +315,96 @@ class AnimationLayersTest(unittest.TestCase):
             q_now = self._eval_bone_quat(f)
             self.assertAlmostEqual(q_now.magnitude, 1.0, places=3)
             self.assertGreater(abs(q_now.normalized().dot(ref_quats[f].normalized())), 0.9999)
+
+    def test_smart_merge_preserves_untouched_and_constant_offset_bezier(self):
+        # Put custom curved Bezier animation (3 keys at 1, 20, 40) on BOTH Arm.L and Hand.L
+        act = self.arm.animation_data.action
+        for fc in list(act.fcurves):
+            act.fcurves.remove(fc)
+
+        for bone_name, peak in (("Arm.L", 2.0), ("Hand.L", 3.0)):
+            fc = act.fcurves.new(f'pose.bones["{bone_name}"].location', index=2, action_group=bone_name)
+            fc.keyframe_points.add(3)
+            for kp, (x, y) in zip(fc.keyframe_points, ((1.0, 0.0), (20.0, peak), (40.0, 0.5))):
+                kp.interpolation = 'BEZIER'
+                kp.handle_left_type = 'FREE'
+                kp.handle_right_type = 'FREE'
+                kp.co = (x, y)
+                kp.handle_left = (x - 6.0, y - 0.3)
+                kp.handle_right = (x + 6.0, y + 0.4)
+            fc.update()
+
+        orig_hand_handles = [
+            (kp.co.copy(), kp.handle_left.copy(), kp.handle_right.copy())
+            for kp in act.fcurves.find('pose.bones["Hand.L"].location', index=2).keyframe_points
+        ]
+
+        # Add a single constant +0.75 Z offset ONLY on Arm.L.location.z (Hand.L untouched!)
+        bpy.ops.anim.island_layer_add(mode='COMBINE', name="ConstLift")
+        layer_act = self.arm.animation_data.nla_tracks[1].strips[0].action
+        fc_off = layer_act.fcurves.new('pose.bones["Arm.L"].location', index=2, action_group="Arm.L")
+        fc_off.keyframe_points.insert(15.0, 0.75)
+        fc_off.update()
+
+        sample_frames = (1.0, 7.5, 15.0, 20.0, 28.5, 40.0)
+        ref_arm = {}
+        ref_hand = {}
+        for f in sample_frames:
+            bpy.context.scene.frame_set(int(f), subframe=f - int(f))
+            ref_arm[f] = self.arm.pose.bones["Arm.L"].location.z
+            ref_hand[f] = self.arm.pose.bones["Hand.L"].location.z
+
+        self.assertEqual(bpy.ops.anim.island_layer_merge_down(merge_mode='SMART'), {'FINISHED'})
+        merged_act = self.arm.animation_data.nla_tracks[0].strips[0].action
+        fc_arm = merged_act.fcurves.find('pose.bones["Arm.L"].location', index=2)
+        fc_hand = merged_act.fcurves.find('pose.bones["Hand.L"].location', index=2)
+
+        # ZERO extra keys on BOTH untouched Hand.L and constant-offset Arm.L!
+        self.assertEqual(len(fc_hand.keyframe_points), 3)
+        self.assertEqual(len(fc_arm.keyframe_points), 3)
+        for kp, (co, hl, hr) in zip(fc_hand.keyframe_points, orig_hand_handles):
+            self.assertLess((kp.co - co).length, 1e-5)
+            self.assertLess((kp.handle_left - hl).length, 1e-5)
+            self.assertLess((kp.handle_right - hr).length, 1e-5)
+        for f in sample_frames:
+            bpy.context.scene.frame_set(int(f), subframe=f - int(f))
+            self.assertAlmostEqual(self.arm.pose.bones["Arm.L"].location.z, ref_arm[f], places=4)
+            self.assertAlmostEqual(self.arm.pose.bones["Hand.L"].location.z, ref_hand[f], places=4)
+
+    def test_smart_merge_sparse_multi_key_and_animated_weight(self):
+        # BaseAnimation has 2 sparse keys (10, 30); AnimLayer1 adds localized Bezier bump at 15, 20, 25
+        bpy.ops.anim.island_layer_add(mode='COMBINE', name="SparseBump")
+        bpy.context.scene.frame_set(15)
+        bpy.ops.anim.island_layer_zero_key()
+        bpy.context.scene.frame_set(20)
+        self.bone_arm.location = Vector((1.0, 0.0, 1.5))
+        self.bone_arm.rotation_quaternion = (
+            self.bone_arm.rotation_quaternion @ Quaternion((1.0, 0.0, 0.0), math.radians(30.0))
+        )
+        self.bone_arm.keyframe_insert(data_path="location", group="Arm.L")
+        self.bone_arm.keyframe_insert(data_path="rotation_quaternion", group="Arm.L")
+        bpy.context.scene.frame_set(25)
+        bpy.ops.anim.island_layer_zero_key()
+
+        ref_locs = {f: self._eval_bone_loc(f) for f in range(10, 31)}
+        ref_quats = {f: self._eval_bone_quat(f) for f in range(10, 31)}
+
+        self.assertEqual(bpy.ops.anim.island_layer_bake_all(merge_mode='SMART'), {'FINISHED'})
+        act = self.arm.animation_data.action
+        fc_z = act.fcurves.find('pose.bones["Arm.L"].location', index=2)
+        fc_qw = act.fcurves.find('pose.bones["Arm.L"].rotation_quaternion', index=0)
+
+        # Much sparser than dense 21-frame bake!
+        self.assertLess(len(fc_z.keyframe_points), 10)
+        self.assertLess(len(fc_qw.keyframe_points), 12)
+
+        # Matches full-stack evaluation across EVERY integer frame 10..30 within tolerance
+        for f in range(10, 31):
+            self.assertLess((self._eval_bone_loc(f) - ref_locs[f]).length, 2e-3)
+            q_now = self._eval_bone_quat(f).normalized()
+            q_ref = ref_quats[f].normalized()
+            angle_err = 2.0 * math.acos(min(1.0, abs(q_now.dot(q_ref))))
+            self.assertLess(angle_err, 0.005)
 
     def test_override_mute_solo_toggle_mode_and_remove(self):
         bpy.ops.anim.island_layer_add(mode='REPLACE', name="Ovr1")

@@ -135,13 +135,26 @@ def draw_anim_layers_ui(layout, context):
         elif in_tweak:
             col.label(text=f"正在编辑：{active_track.name}（全层实时预览）", icon='INFO')
 
-    # Animator action tools: Zero Key, Merge Down, Bake All
+    # Animator action tools: Zero Key, Smart/Bake Merge mode, Merge Down, Bake All
     layout.separator()
     tools = layout.column(align=True)
     tools.operator("anim.island_layer_zero_key", text="归零帧 (Zero Key)", icon='KEYTYPE_BREAKDOWN_VEC')
+    mode_row = tools.row(align=True)
+    mode_row.prop(settings, "merge_mode", expand=True)
+    is_smart = (settings.merge_mode == 'SMART')
     row_merge = tools.row(align=True)
-    row_merge.operator("anim.island_layer_merge_down", text="向下合并", icon='TRIA_DOWN_BAR')
-    row_merge.operator("anim.island_layer_bake_all", text="全部烘焙", icon='ACTION')
+    op_down = row_merge.operator(
+        "anim.island_layer_merge_down",
+        text="智能向下合并" if is_smart else "向下烘焙",
+        icon='TRIA_DOWN_BAR',
+    )
+    op_down.merge_mode = settings.merge_mode
+    op_all = row_merge.operator(
+        "anim.island_layer_bake_all",
+        text="智能全部合并" if is_smart else "全部烘焙",
+        icon='ACTION',
+    )
+    op_all.merge_mode = settings.merge_mode
 
 
 class _IslandAnimLayersPanel:
