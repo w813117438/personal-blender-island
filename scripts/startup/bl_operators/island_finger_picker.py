@@ -4,14 +4,48 @@
 import bpy
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, IntProperty, StringProperty
 from bpy.types import Operator, PropertyGroup
+from bl_operators.island_finger_picker_auto import detect_finger_bindings
 
 SIDES = (('L', '左手', ''), ('R', '右手', ''))
+AUTO_SIDES = (('BOTH', '双手', ''),) + SIDES
 FINGERS = (('thumb', '拇指', ''), ('index', '食指', ''), ('middle', '中指', ''),
            ('ring', '无名指', ''), ('pinky', '小指', ''))
 
 
 def slot_key(side, finger, segment):
     return f'{side}:{finger}:{segment}'
+
+
+def set_slot_binding(obj, key, bone_name):
+    """Single write helper for manual and automatic bindings."""
+    index = obj.island_finger_bindings.find(key)
+    if not bone_name:
+        if index >= 0:
+            obj.island_finger_bindings.remove(index)
+        return
+    entry = obj.island_finger_bindings[index] if index >= 0 else obj.island_finger_bindings.add()
+    entry.name = key
+    entry.bone_name = bone_name
+
+
+def binding_counts(obj):
+    """Return (valid_count, stale_count, total_slots) across the 30 canonical finger slots."""
+    valid = 0
+    stale = 0
+    total = len(SIDES) * len(FINGERS) * 3
+    bones = obj.data.bones
+    bindings = obj.island_finger_bindings
+    for side, _slabel, _sdesc in SIDES:
+        for finger, _flabel, _fdesc in FINGERS:
+            for joint in range(1, 4):
+                entry = bindings.get(slot_key(side, finger, joint))
+                if not entry or not entry.bone_name:
+                    continue
+                if entry.bone_name in bones:
+                    valid += 1
+                else:
+                    stale += 1
+    return valid, stale, total
 
 
 def bound_bones(obj, side, finger='ALL', segment=0):
@@ -84,16 +118,112 @@ class POSE_OT_island_finger_bind(_PosePicker, Operator):
         if self.bone_name and self.bone_name not in obj.data.bones:
             self.report({'WARNING'}, '骨骼不存在，请重新选择')
             return {'CANCELLED'}
-        key = slot_key(self.side, self.finger, self.segment)
-        index = obj.island_finger_bindings.find(key)
-        if not self.bone_name:
-            if index >= 0:
-                obj.island_finger_bindings.remove(index)
-        else:
-            entry = obj.island_finger_bindings[index] if index >= 0 else obj.island_finger_bindings.add()
-            entry.name = key
-            entry.bone_name = self.bone_name
+        set_slot_binding(obj, slot_key(self.side, self.finger, self.segment), self.bone_name)
         redraw(context)
+        return {'FINISHED'}
+
+
+class POSE_OT_island_finger_auto_bind(_PosePicker, Operator):
+    """Automatically detect and bind finger bones from bone naming, hierarchy, and visible control layers"""
+    bl_idname = 'pose.island_finger_auto_bind'
+    bl_label = '自动识别手指骨骼'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    side: EnumProperty(name='手部', items=AUTO_SIDES, default='BOTH')
+    overwrite: BoolProperty(
+        name='覆盖已有绑定',
+        default=False,
+        description='勾选时用自动识别结果覆盖已有有效绑定；否则仅填充空位并修复失效绑定',
+    )
+    include_hidden: BoolProperty(
+        name='包含隐藏骨骼',
+        default=True,
+        description='优先匹配当前可见控制层；勾选时也允许回退匹配已隐藏但可选的控制骨骼',
+    )
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.object.is_editable
+
+    def execute(self, context):
+        obj = context.object
+        visible = {pb.name for pb in (context.visible_pose_bones or ()) if pb.id_data == obj}
+        target_sides = ('L', 'R') if self.side == 'BOTH' else (self.side,)
+        detected = detect_finger_bindings(
+            obj,
+            visible_names=visible,
+            sides=target_sides,
+            include_hidden=self.include_hidden,
+        )
+        if not detected:
+            self.report({'WARNING'}, '未能根据命名识别到手指骨骼，请开启绑定模式手动指定')
+            return {'CANCELLED'}
+
+        bones = obj.data.bones
+        applied = 0
+        kept = 0
+        side_applied = {'L': 0, 'R': 0}
+
+        for side in target_sides:
+            for finger, _flabel, _fdesc in FINGERS:
+                for joint in range(1, 4):
+                    key = slot_key(side, finger, joint)
+                    bone_name = detected.get(key)
+                    if not bone_name:
+                        continue
+                    entry = obj.island_finger_bindings.get(key)
+                    has_valid = bool(entry and entry.bone_name and entry.bone_name in bones)
+                    if has_valid and not self.overwrite:
+                        kept += 1
+                        continue
+                    set_slot_binding(obj, key, bone_name)
+                    applied += 1
+                    side_applied[side] += 1
+
+        redraw(context)
+        if applied == 0:
+            self.report({'INFO'}, f'可识别槽位均已绑定（保留已有 {kept} 个；如需替换请勾选“覆盖已有绑定”）')
+            return {'FINISHED'}
+
+        if self.side == 'BOTH':
+            detail = f'左手 {side_applied["L"]}，右手 {side_applied["R"]}'
+        else:
+            detail = f'{"左手" if self.side == "L" else "右手"} {applied}'
+        suffix = f'，保留已有 {kept} 个' if kept else ''
+        self.report({'INFO'}, f'已自动识别并绑定 {applied} 个手指关节（{detail}{suffix}）')
+        return {'FINISHED'}
+
+
+class POSE_OT_island_finger_clear_bindings(_PosePicker, Operator):
+    """Clear finger picker bindings on the active armature"""
+    bl_idname = 'pose.island_finger_clear_bindings'
+    bl_label = '清空手指绑定'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    side: EnumProperty(name='手部', items=AUTO_SIDES, default='BOTH')
+
+    @classmethod
+    def poll(cls, context):
+        return super().poll(context) and context.object.is_editable
+
+    def execute(self, context):
+        obj = context.object
+        bindings = obj.island_finger_bindings
+        removed = 0
+        if self.side == 'BOTH':
+            removed = len(bindings)
+            bindings.clear()
+        else:
+            prefix = f'{self.side}:'
+            for idx in range(len(bindings) - 1, -1, -1):
+                if bindings[idx].name.startswith(prefix):
+                    bindings.remove(idx)
+                    removed += 1
+        if removed == 0:
+            self.report({'INFO'}, '当前没有可清空的手指绑定')
+            return {'CANCELLED'}
+        redraw(context)
+        self.report({'INFO'}, f'已清空 {removed} 个手指绑定')
         return {'FINISHED'}
 
 
@@ -147,7 +277,13 @@ class POSE_OT_island_finger_select(_PosePicker, Operator):
         return {'FINISHED'}
 
 
-classes = (IslandFingerBinding, POSE_OT_island_finger_bind, POSE_OT_island_finger_select)
+classes = (
+    IslandFingerBinding,
+    POSE_OT_island_finger_bind,
+    POSE_OT_island_finger_auto_bind,
+    POSE_OT_island_finger_clear_bindings,
+    POSE_OT_island_finger_select,
+)
 
 
 def register():

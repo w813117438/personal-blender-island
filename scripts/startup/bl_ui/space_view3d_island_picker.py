@@ -2,7 +2,7 @@
 """Finger selection UI. Binding data belongs to each armature object."""
 
 from bpy.types import Panel
-from bl_operators.island_finger_picker import FINGERS, bound_bones, slot_key
+from bl_operators.island_finger_picker import FINGERS, binding_counts, bound_bones, slot_key
 
 
 class VIEW3D_PT_island_finger_picker(Panel):
@@ -35,9 +35,30 @@ class VIEW3D_PT_island_finger_picker(Panel):
         binding.enabled = obj.is_editable
         binding.prop(obj, 'island_finger_picker_bind_mode', toggle=True, icon='LINKED')
         row.prop(obj, 'island_finger_picker_extend', toggle=True, icon='ADD')
+
+        valid_count, stale_count, total_slots = binding_counts(obj)
         if obj.island_finger_picker_bind_mode:
+            auto_row = layout.row(align=True)
+            auto_row.enabled = obj.is_editable
+            op_auto = auto_row.operator(
+                'pose.island_finger_auto_bind',
+                text='重新识别' if valid_count else '自动识别',
+                icon='AUTO',
+            )
+            op_auto.overwrite = bool(valid_count)
+            clear_row = auto_row.row(align=True)
+            clear_row.enabled = len(obj.island_finger_bindings) > 0
+            clear_row.operator('pose.island_finger_clear_bindings', text='清空', icon='TRASH')
             layout.label(text='点关节按钮绑定，留空可清除', icon='INFO')
         else:
+            if obj.is_editable and (valid_count < total_slots or stale_count > 0):
+                auto_row = layout.row(align=True)
+                op_auto = auto_row.operator(
+                    'pose.island_finger_auto_bind',
+                    text='自动识别手指骨骼' if valid_count == 0 else f'自动识别空位 ({valid_count}/{total_slots})',
+                    icon='AUTO',
+                )
+                op_auto.overwrite = False
             layout.label(text='Shift 加选 · Ctrl 减选')
         layout.label(text='1 根节 · 2 中节 · 3 末节')
 
