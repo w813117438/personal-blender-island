@@ -2,7 +2,36 @@
 
 Source base: Blender 4.2.23 LTS. Internal Blender and Python API versions remain 4.2.
 
-Ported functionality (synced up to remote `personal-blender-island` v0.1.6):
+## Features in `v4.2-v0.1.11`
+
+- Automatic Finger Bone Recognition in Finger Picker (`v4.2-v0.1.10`): adds naming-, hierarchy-,
+  and control-layer-aware auto-detection (`island_finger_picker_auto.py`) with undoable
+  `pose.island_finger_auto_bind` and `pose.island_finger_clear_bindings` operators in
+  `N > 手指选择 > 手指 Picker`. Supports Blender Rigify, Auto-Rig Pro, UE4/UE5 Mannequin,
+  Mixamo/HumanIK, Unity Humanoid/VRM/VRoid, 3ds Max Biped/ValveBiped, COD/FPS conventions,
+  lettered/zero-indexed/numbered fingers, and MMD Japanese/Chinese bone names while rejecting
+  toes, metacarpals, rig internals (`DEF`/`ORG`/`MCH`/`_master`), and non-hand bones.
+  Default non-destructive fill preserves manual bindings and repairs stale slots.
+  See `FINGER-PICKER.md`.
+
+- Smart Merge for Animation Layers now keeps channel order, color settings and groups from
+  the lower layer. Curves that can be copied or shifted retain their handles. Blended curves
+  use Auto Clamped handles. Blender checks the result at integer frames and adds keys when
+  position or rotation error exceeds tolerance. A dense linear bake is available for export.
+  See `ANIMATION-LAYERS.md`.
+
+- Built-in Maya-style Animation Layers (`v4.2-v0.1.8`): top panel in `N > 动画工具 > 动画层`
+  across 3D View, Dope Sheet, and Graph Editor, backed 100% by standard 1:1 scene-time NLA
+  tracks with C++ RNA helpers (`AnimData.use_tweak_upper_stack`, `NlaTracks.move`). Supports
+  auto `BaseAnimation`, Additive/Override layers, click-to-edit with live upper-stack preview,
+  Mute/Solo/Lock, static & animated layer weight with unclamped bounds, Zero Key, Merge Down,
+  Bake All (unit quaternion continuity + preserved bone groups), and Inbetween compatibility.
+  See `ANIMATION-LAYERS.md`.
+
+- Dope Sheet ungrouped / custom-grouped pose bone property channel names (`v4.2-v0.1.7`):
+  collapsible transform summary rows (`位置` / `旋转` / `缩放`) automatically append `(<bone>)`
+  when a pose bone F-Curve has no Action Group or belongs to a group whose name differs from
+  the bone name, while remaining compact inside matching bone groups and for object transforms.
 
 - Graph Editor keyframe handles shown only when selected by default (`v0.1.6`): newly created
   Graph Editors, factory default workspaces, and first-opened legacy `.blend` files enable
@@ -24,9 +53,9 @@ Ported functionality (synced up to remote `personal-blender-island` v0.1.6):
   (retiming all unlocked channels of selected objects or pose bones regardless of Graph Editor
   channel focus/hiding), with opt-in `按编辑器筛选` and `整个场景` scopes, current-frame and
   between-selected-keys modes, and full undo/redo support using 4.2 legacy Action F-Curves.
-- Built-in finger Picker in the 3D View sidebar (N > 手指选择), with per-armature manual
-  left/right finger bindings, individual/finger/hand selection, Shift/add and Ctrl/subtract,
-  visibility/selection-lock protection, and bindings saved in the blend file.
+- Built-in finger Picker in the 3D View sidebar (N > 手指选择), with per-armature auto and
+  manual left/right finger bindings, individual/finger/hand selection, Shift/add and
+  Ctrl/subtract, visibility/selection-lock protection, and bindings saved in the blend file.
   See `FINGER-PICKER.md`. This selects controls without changing poses or inserting keys.
 - World location and rotation cursor snapping, including pose bones, parents, constraints,
   protected channels, numerical refinement, and rollback when the target cannot be reached.
@@ -58,9 +87,9 @@ CUDA/HIP kernels may be copied from the matching Steam 4.2.23 installation becau
 kernel sources are unchanged. Do not use kernels from another Blender release. oneAPI AOT
 is not rebuilt; retain the matching original DLL when deploying over Steam. HIP RT is off.
 
-Regression scripts are in `tests/python`: `animation_inbetween.py`, `childof_space_switch.py`,
-`finger_picker.py`, `graph_selected_channels.py`, `smart_constraint.py`,
-`smart_rotation_conversion.py`, `transform_handle_preferences.py`, and
+Regression scripts are in `tests/python`: `animation_layers.py`, `animation_inbetween.py`,
+`childof_space_switch.py`, `finger_picker.py`, `graph_selected_channels.py`,
+`smart_constraint.py`, `smart_rotation_conversion.py`, `transform_handle_preferences.py`, and
 `view3d_cursor_world_snap.py`. Run with the new executable using
 `--background --factory-startup --python-exit-code 1 --python SCRIPT`.
 

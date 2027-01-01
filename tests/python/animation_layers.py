@@ -62,6 +62,11 @@ class AnimationLayersTest(unittest.TestCase):
         bpy.context.scene.frame_set(frame)
         return self.arm.pose.bones[bone_name].rotation_quaternion.copy()
 
+    def _assert_clamped(self, fc):
+        self.assertGreater(len(fc.keyframe_points), 0)
+        for kp in fc.keyframe_points:
+            self.assertEqual((kp.handle_left_type, kp.handle_right_type), ('AUTO_CLAMPED', 'AUTO_CLAMPED'))
+
     def test_panels_and_operators_registered(self):
         self.assertTrue(hasattr(bpy.types, "VIEW3D_PT_island_anim_layers"))
         self.assertTrue(hasattr(bpy.types, "DOPESHEET_PT_island_anim_layers"))
@@ -213,6 +218,8 @@ class AnimationLayersTest(unittest.TestCase):
         for fc in layer_act.fcurves:
             self.assertIsNotNone(fc.group)
             self.assertEqual(fc.group.name, "Arm.L")
+            self.assertEqual(fc.color_mode, 'AUTO_YRGB' if fc.data_path.endswith('rotation_quaternion') else 'AUTO_RGB')
+            self._assert_clamped(fc)
 
         # Zero Key refuses on Override layer
         bpy.ops.anim.island_layer_add(mode='REPLACE')
@@ -310,11 +317,94 @@ class AnimationLayersTest(unittest.TestCase):
         for fc in adt.action.fcurves:
             self.assertIsNotNone(fc.group)
             self.assertEqual(fc.group.name, "Arm.L")
+            self._assert_clamped(fc)
         for f in range(10, 31, 5):
             self.assertLess((self._eval_bone_loc(f) - ref_locs[f]).length, 1e-3)
             q_now = self._eval_bone_quat(f)
             self.assertAlmostEqual(q_now.magnitude, 1.0, places=3)
             self.assertGreater(abs(q_now.normalized().dot(ref_quats[f].normalized())), 0.9999)
+
+    def _check_merged_channels(self, *, down, mode):
+        def layout(action):
+            return [(fc.data_path, fc.array_index, fc.group.name if fc.group else None,
+                     fc.color_mode, tuple(fc.color), fc.hide) for fc in action.fcurves]
+
+        adt = self.arm.animation_data
+        base = adt.action
+        self.bone_hand.keyframe_insert(data_path="location", group="Hand.L")
+        base.fcurves.new("scale", index=2).keyframe_points.insert(20, 1.0)
+        base.fcurves[1].hide = True
+        for i in (0, 1):
+            base.fcurves[i].color_mode = 'CUSTOM'
+            base.fcurves[i].color = (0.2, 0.4 + i * 0.2, 0.9)
+        group = base.groups["Arm.L"]
+        group.show_expanded_graph = True
+        group.color_set = 'CUSTOM'
+        group.colors.normal = (0.25, 0.5, 0.75)
+        expected_color = tuple(group.colors.normal)
+        expected = layout(base)
+
+        # Force a resample on the first row while later rows take the lossless path.
+        self.assertEqual(bpy.ops.anim.island_layer_add(mode='COMBINE'), {'FINISHED'})
+        top = adt.nla_tracks[1].strips[0].action
+        fc = top.fcurves.new('pose.bones["Arm.L"].location', index=0, action_group="Other")
+        for frame, x in ((10, 0.0), (20, 1.2), (30, 0.0)):
+            fc.keyframe_points.insert(frame, x)
+        fc.update()
+        reference = [self._eval_bone_loc(f).x for f in range(10, 31)]
+        self.assertAlmostEqual(reference[10], 2.2, places=4)
+        if down:
+            self.assertEqual(bpy.ops.anim.island_layer_merge_down(merge_mode=mode), {'FINISHED'})
+            merged = adt.nla_tracks[0].strips[0].action
+        else:
+            self.assertEqual(bpy.ops.anim.island_layer_bake_all(merge_mode=mode), {'FINISHED'})
+            merged = adt.action
+        self.assertEqual(layout(merged), expected)
+        self.assertTrue(merged.groups["Arm.L"].show_expanded_graph)
+        self.assertEqual(merged.groups["Arm.L"].color_set, 'CUSTOM')
+        self.assertEqual(tuple(merged.groups["Arm.L"].colors.normal), expected_color)
+        self._assert_clamped(merged.fcurves[0])
+        for f, x in enumerate(reference, 10):
+            self.assertAlmostEqual(self._eval_bone_loc(f).x, x, delta=1.01e-3)
+
+    def test_smart_merge_down_preserves_channel_layout(self):
+        self._check_merged_channels(down=True, mode='SMART')
+
+    def test_smart_merge_all_preserves_channel_layout(self):
+        self._check_merged_channels(down=False, mode='SMART')
+
+    def test_dense_bake_preserves_channel_layout(self):
+        self._check_merged_channels(down=False, mode='BAKE')
+
+    def test_smart_merge_appends_upper_channels_and_keeps_steps(self):
+        base = self.arm.animation_data.action
+        source = base.fcurves[0]
+        source.keyframe_points[0].interpolation = 'CONSTANT'
+        source.update()
+        self.assertEqual(bpy.ops.anim.island_layer_add(mode='COMBINE'), {'FINISHED'})
+        adt = self.arm.animation_data
+        top = adt.nla_tracks[1].strips[0].action
+        step = top.fcurves.new(source.data_path, index=0, action_group="Arm.L")
+        for frame, value in ((10, 0.0), (20, 1.0), (30, 0.0)):
+            step.keyframe_points.insert(frame, value).interpolation = 'CONSTANT'
+        step.update()
+        for axis in (2, 0):
+            fc = top.fcurves.new('pose.bones["Hand.L"].location', index=axis, action_group="Hand.L")
+            fc.color_mode = 'CUSTOM'
+            fc.color = (0.7, 0.4, 0.2 * axis)
+            fc.keyframe_points.insert(20, 1.0)
+        expected = [(fc.data_path, fc.array_index, fc.color_mode, tuple(fc.color))
+                    for fc in (*base.fcurves, *list(top.fcurves)[1:])]
+        reference = [self._eval_bone_loc(f).x for f in range(10, 31)]
+        self.assertEqual(bpy.ops.anim.island_layer_bake_all(merge_mode='SMART'), {'FINISHED'})
+        merged = adt.action
+        self.assertEqual([(fc.data_path, fc.array_index, fc.color_mode, tuple(fc.color))
+                          for fc in merged.fcurves], expected)
+        self.assertEqual([g.name for g in merged.groups], ["Arm.L", "Hand.L"])
+        self._assert_clamped(merged.fcurves[0])
+        self.assertEqual([kp.interpolation for kp in merged.fcurves[0].keyframe_points],
+                         ['CONSTANT', 'CONSTANT', 'BEZIER'])
+        self.assertEqual([self._eval_bone_loc(f).x for f in range(10, 31)], reference)
 
     def test_smart_merge_preserves_untouched_and_constant_offset_bezier(self):
         # Put custom curved Bezier animation (3 keys at 1, 20, 40) on BOTH Arm.L and Hand.L
@@ -397,6 +487,9 @@ class AnimationLayersTest(unittest.TestCase):
         # Much sparser than dense 21-frame bake!
         self.assertLess(len(fc_z.keyframe_points), 10)
         self.assertLess(len(fc_qw.keyframe_points), 12)
+        for fc in act.fcurves:
+            if fc.data_path.endswith('rotation_quaternion'):
+                self._assert_clamped(fc)
 
         # Matches full-stack evaluation across EVERY integer frame 10..30 within tolerance
         for f in range(10, 31):

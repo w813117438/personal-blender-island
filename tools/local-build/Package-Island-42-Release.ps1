@@ -1,6 +1,6 @@
 ﻿[CmdletBinding()]
 param(
-    [ValidatePattern('^v4\.2-v[0-9]+\.[0-9]+\.[0-9]+$')][string]$Version = 'v4.2-v0.1.6',
+    [ValidatePattern('^v4\.2-v[0-9]+\.[0-9]+\.[0-9]+$')][string]$Version = 'v4.2-v0.1.11',
     [string]$InstalledDirectory = 'D:\blender-island-4.2-v0.1',
     [string]$OutputDirectory,
     [string]$StagingDirectory,
@@ -38,8 +38,11 @@ if ($LASTEXITCODE -ne 0 -or $sourceCommit -notmatch '^[0-9a-f]{40}$') {
     throw 'Cannot determine full source commit.'
 }
 
-if (Test-Path -LiteralPath $StagingDirectory) { Remove-Item -LiteralPath $StagingDirectory -Recurse -Force }
-if (Test-Path -LiteralPath $OutputDirectory) { Remove-Item -LiteralPath $OutputDirectory -Recurse -Force }
+foreach ($directory in @($StagingDirectory, $OutputDirectory)) {
+    if (Test-Path -LiteralPath $directory) {
+        throw "Release directory already exists. Choose a new destination: $directory"
+    }
+}
 New-Item -ItemType Directory -Force -Path $OutputDirectory, $StagingDirectory, $program | Out-Null
 
 $sourcePrefix = $InstalledDirectory.TrimEnd('\', '/') + '\'
@@ -76,6 +79,8 @@ if (!(Test-Path -LiteralPath $python -PathType Leaf)) {
 
 # Verify installed built-in scripts match repository sources byte-for-byte.
 $builtinFiles = @(
+    'bl_operators/island_anim_layers.py', 'bl_operators/island_anim_layers_merge.py',
+    'bl_ui/space_island_anim_layers.py', 'bl_operators/island_finger_picker_auto.py',
     'bl_operators/island_finger_picker.py', 'bl_operators/island_inbetween.py',
     'bl_operators/island_rotation.py', 'bl_operators/island_space_switch.py',
     'bl_operators/constraint.py', 'bl_operators/__init__.py',
@@ -98,7 +103,7 @@ $config = Join-Path $portable 'config'
 $docs = Join-Path $program 'docs'
 New-Item -ItemType Directory -Path $config, $docs | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'COPYING') -Destination (Join-Path $program 'COPYING')
-foreach ($name in @('BLENDER-ISLAND-42.md', 'FINGER-PICKER.md', 'INBETWEEN.md', 'CURSOR-WORLD-SNAP.md',
+foreach ($name in @('BLENDER-ISLAND-42.md', 'ANIMATION-LAYERS.md', 'FINGER-PICKER.md', 'INBETWEEN.md', 'CURSOR-WORLD-SNAP.md',
                     'SMART-CONSTRAINT.md', 'CHILDOF-SPACE-SWITCH.md', 'SMART-ROTATION-CONVERSION.md',
                     'TRANSFORM-CHANNELS-AND-HANDLES.md')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $docs
@@ -120,6 +125,16 @@ assert hasattr(bpy.types, 'ANIM_OT_island_inbetween')
 assert hasattr(bpy.types, 'CONSTRAINT_OT_island_childof_space_switch')
 assert hasattr(bpy.types, 'VIEW3D_PT_island_space_switch')
 assert hasattr(bpy.types, 'VIEW3D_PT_island_finger_picker')
+assert hasattr(bpy.types, 'POSE_OT_island_finger_auto_bind')
+assert hasattr(bpy.types, 'POSE_OT_island_finger_clear_bindings')
+assert hasattr(bpy.types, 'ANIM_OT_island_layer_add')
+assert hasattr(bpy.types, 'ANIM_OT_island_layer_merge_down')
+assert hasattr(bpy.types, 'ANIM_OT_island_layer_bake_all')
+assert hasattr(bpy.types, 'VIEW3D_PT_island_anim_layers')
+assert hasattr(bpy.types, 'DOPESHEET_PT_island_anim_layers')
+assert hasattr(bpy.types, 'GRAPH_PT_island_anim_layers')
+assert bpy.context.scene.island_anim_layers.merge_mode == 'SMART'
+assert bpy.context.preferences.edit.keyframe_new_handle_type == 'AUTO_CLAMPED'
 assert bpy.context.scene.island_inbetween.frames == 1
 assert bpy.context.scene.island_inbetween.scope == 'CONTEXT'
 scope_values = {'CONTEXT': 0, 'SCENE': 1, 'EDITOR': 2}
@@ -193,6 +208,9 @@ try {
         throw 'Packaged 4.2 Blender failed its background startup/default-preferences check.'
     }
     $compiled = Get-Content -LiteralPath $metadataPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($compiled.build_hash -ne $sourceCommit.Substring(0, 12) -or $compiled.build_branch -ne 'personal-4.2') {
+        throw "Build does not match the release commit: $($compiled.build_hash) $($compiled.build_branch)"
+    }
     $exeHash = (Get-FileHash -LiteralPath $executable -Algorithm SHA256).Hash.ToLowerInvariant()
     $versionInfo = [ordered]@{
         product = 'blender-island'
@@ -217,13 +235,14 @@ try {
 blender-island $Version (Blender $($compiled.blender_version))
 
 完整解压后运行 blender-island.exe。
-中间帧入口：时间轴 / 摄影表 / 曲线编辑器顶栏 → 中间帧。
-3D 视口侧栏：N → 动画工具 / N → 手指选择。
-使用说明：docs/CHILDOF-SPACE-SWITCH.md、docs/INBETWEEN.md、docs/FINGER-PICKER.md、docs/BLENDER-ISLAND-42.md。
+在 3D 视口、摄影表或曲线编辑器按 N，打开“动画工具 → 动画层”，详见 docs/ANIMATION-LAYERS.md。
+在 3D 视口按 N，打开“手指选择”可自动识别或手动绑定手指骨骼。
+在时间轴、摄影表或曲线编辑器顶栏可打开“中间帧”工具。
+其他使用说明保存在 docs 目录下。
 本包使用 Blender 默认操作方案，配置独立保存在 portable/config。
-源码分支：personal-4.2（https://github.com/w813117438/personal-blender-island）
+源码见 https://github.com/w813117438/personal-blender-island/tree/$Version
 源码提交、程序构建标识及 SHA256 记录在 version.json。
-许可证：COPYING。
+许可证见 COPYING。
 "@ | Set-Content -LiteralPath (Join-Path $program 'README.txt') -Encoding UTF8
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem

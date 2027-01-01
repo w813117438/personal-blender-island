@@ -8,7 +8,7 @@ import math
 import bpy
 from bpy.props import EnumProperty, FloatProperty, IntProperty, PointerProperty, StringProperty
 from bpy.types import Operator, PropertyGroup
-from bl_operators.island_anim_layers_merge import build_merged_action, group_name_for_path
+from bl_operators.island_anim_layers_merge import build_merged_action, new_layer_curve
 
 
 LAYER_FLAG_PROP = "island_anim_layers_enabled"
@@ -20,7 +20,7 @@ LAYER_MODES = (
     ('REPLACE', '覆盖 (Override)', '按层权重覆盖下层动画'),
 )
 MERGE_MODES = (
-    ('SMART', '智能合并', '未改动通道无损保留原曲线，常量偏移不增帧，多帧混合智能保留稀疏贝塞尔关键帧'),
+    ('SMART', '智能合并', '保留通道顺序、颜色和未改动的曲线，混合通道使用自动钳制控制柄，按需在整帧补点'),
     ('BAKE', '逐帧烘焙', '按整帧逐帧烘焙全部通道（适合导出游戏引擎前使用）'),
 )
 
@@ -352,10 +352,6 @@ def set_strip_weight(context, ob, strip, value: float, *, force_key: bool = Fals
     _refresh_scene(context, ob)
 
 
-def _group_name_for_path(data_path: str) -> str:
-    return group_name_for_path(data_path)
-
-
 def _identity_values_for_property(prop_name: str, blend_type: str):
     if prop_name == "location":
         return (0.0, 0.0, 0.0)
@@ -379,38 +375,9 @@ def _rotation_prop_name(owner) -> str:
     return "rotation_euler"
 
 
-def _collect_action_channels(actions):
-    """Return ordered list of (data_path, indices_tuple, group_name) across actions."""
-    order = []
-    indices_by_path = {}
-    group_by_path = {}
-    for act in actions:
-        if act is None:
-            continue
-        for fc in act.fcurves:
-            path = fc.data_path
-            if not path:
-                continue
-            if path not in indices_by_path:
-                order.append(path)
-                indices_by_path[path] = set()
-            indices_by_path[path].add(fc.array_index)
-            if path not in group_by_path:
-                grp = fc.group.name if fc.group is not None else _group_name_for_path(path)
-                if grp:
-                    group_by_path[path] = grp
-
-    channels = []
-    for path in order:
-        prop = path.rsplit('.', 1)[-1]
-        if prop in {"location", "rotation_euler", "scale"}:
-            indices = (0, 1, 2)
-        elif prop in {"rotation_quaternion", "rotation_axis_angle"}:
-            indices = (0, 1, 2, 3)
-        else:
-            indices = tuple(sorted(indices_by_path[path]))
-        channels.append((path, indices, group_by_path.get(path, _group_name_for_path(path))))
-    return channels
+def _action_paths(actions):
+    """Only the paths are needed to reset transforms before evaluating additive layers."""
+    return tuple(dict.fromkeys(fc.data_path for act in actions if act for fc in act.fcurves if fc.data_path))
 
 
 def _collect_frame_bounds(strips, scene):
@@ -436,8 +403,8 @@ def _collect_frame_bounds(strips, scene):
     return int(math.floor(min_f)), int(math.ceil(max_f))
 
 
-def _reset_transform_channels_to_identity(ob, channels, blend_type: str):
-    for path, _indices, _grp in channels:
+def _reset_transform_channels_to_identity(ob, paths, blend_type: str):
+    for path in paths:
         prop = path.rsplit('.', 1)[-1]
         identity = _identity_values_for_property(prop, blend_type)
         if identity is None:
@@ -843,7 +810,7 @@ class ANIM_OT_island_layer_zero_key(Operator):
                 for axis, val in enumerate(vals):
                     fc = act.fcurves.find(data_path, index=axis)
                     if fc is None:
-                        fc = act.fcurves.new(data_path, index=axis, action_group=group_name)
+                        fc = new_layer_curve(act, data_path, axis, group_name)
                     if fc.lock or (fc.group and fc.group.lock):
                         continue
                     _upsert_fcurve_key(fc, frame, val)
@@ -901,14 +868,14 @@ class ANIM_OT_island_layer_merge_down(Operator):
             _refresh_scene(context, ob)
             return {'FINISHED'}
 
-        channels = _collect_action_channels((below_strip.action, top_strip.action))
+        paths = _action_paths((below_strip.action, top_strip.action))
         scene = context.scene
         orig_frame = scene.frame_current
         orig_subframe = scene.frame_subframe
         saved_states = [(t, bool(t.mute), bool(t.is_solo)) for t in adt.nla_tracks]
 
         try:
-            if channels:
+            if paths:
                 f_start, f_end = _collect_frame_bounds((below_strip, top_strip), scene)
                 for t, _m, _s in saved_states:
                     if t.is_solo:
@@ -917,7 +884,7 @@ class ANIM_OT_island_layer_merge_down(Operator):
                     t.mute = t not in (below_track, top_track)
 
                 if below_strip.blend_type == 'COMBINE':
-                    _reset_transform_channels_to_identity(ob, channels, 'COMBINE')
+                    _reset_transform_channels_to_identity(ob, paths, 'COMBINE')
 
                 merged_action = build_merged_action(
                     context,
@@ -1001,8 +968,7 @@ class ANIM_OT_island_layer_bake_all(Operator):
             baked_action = eval_strips[0].action.copy()
             baked_action.name = f"{ob.name}_Merged"
         else:
-            channels = _collect_action_channels([s.action for s in eval_strips])
-            if not channels:
+            if not _action_paths(s.action for s in eval_strips):
                 baked_action = bpy.data.actions.new(f"{ob.name}_Merged")
             else:
                 f_start, f_end = _collect_frame_bounds(eval_strips, scene)
