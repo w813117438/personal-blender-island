@@ -102,6 +102,10 @@ $portable = Join-Path $program 'portable'
 $config = Join-Path $portable 'config'
 $docs = Join-Path $program 'docs'
 New-Item -ItemType Directory -Path $config, $docs | Out-Null
+# Keep the portable root even when an extractor drops empty directories. Let Blender
+# initialize its default asset library on the end user's machine.
+'此目录保存本便携版的个人配置。移动程序时请一并保留。' |
+    Set-Content -LiteralPath (Join-Path $portable 'README.txt') -Encoding UTF8
 Copy-Item -LiteralPath (Join-Path $root 'COPYING') -Destination (Join-Path $program 'COPYING')
 foreach ($name in @('BLENDER-ISLAND-42.md', 'ANIMATION-LAYERS.md', 'FINGER-PICKER.md', 'INBETWEEN.md', 'CURSOR-WORLD-SNAP.md',
                     'SMART-CONSTRAINT.md', 'CHILDOF-SPACE-SWITCH.md', 'SMART-ROTATION-CONVERSION.md',
@@ -149,8 +153,7 @@ assert bpy.context.scene.island_space_switch.auto_influence_compensate is True
 assert bpy.context.window_manager.keyconfigs.active.name == 'Blender'
 actual_config = os.path.normcase(os.path.realpath(bpy.utils.user_resource('CONFIG')))
 assert actual_config == os.path.normcase(os.path.realpath(config_path)), actual_config
-assert bpy.ops.wm.save_userpref() == {'FINISHED'}
-assert (Path(config_path) / 'userpref.blend').is_file()
+assert not (Path(config_path) / 'userpref.blend').exists()
 if bpy.app.build_options.international:
     bpy.context.preferences.view.language = 'zh_HANS'
     bpy.context.preferences.view.use_translate_interface = True
@@ -193,8 +196,6 @@ foreach ($name in $environmentNames) {
     [Environment]::SetEnvironmentVariable($name, $null, 'Process')
 }
 try {
-    [Environment]::SetEnvironmentVariable('BLENDER_USER_RESOURCES', $portable, 'Process')
-    [Environment]::SetEnvironmentVariable('BLENDER_USER_CONFIG', $config, 'Process')
     [Environment]::SetEnvironmentVariable('PYTHONDONTWRITEBYTECODE', '1', 'Process')
     $executable = Join-Path $program 'blender-island.exe'
     $prevEap = $ErrorActionPreference
@@ -245,10 +246,17 @@ blender-island $Version (Blender $($compiled.blender_version))
 许可证见 COPYING。
 "@ | Set-Content -LiteralPath (Join-Path $program 'README.txt') -Encoding UTF8
 
+    # Blender's embedded Python can write .pyc files despite PYTHONDONTWRITEBYTECODE.
+    # Keep the startup check's local paths and caches out of the distribution.
+    if (Test-Path -LiteralPath (Join-Path $config 'userpref.blend')) {
+        throw 'Unexpected user preferences in portable release.'
+    }
+    Get-ChildItem -LiteralPath $runtimeDirectory -File -Recurse -Filter '*.pyc' |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($program, $package, [IO.Compression.CompressionLevel]::Optimal, $true)
     $archiveCheck = "import sys,zipfile; p=sys.argv[1]; z=zipfile.ZipFile(p); bad=z.testzip(); assert bad is None, bad; print('ZIP_CRC_OK', len(z.infolist()), 'entries'); z.close()"
-    & $python -I -S -c $archiveCheck $package
+    & $python -I -B -S -c $archiveCheck $package
     if ($LASTEXITCODE -ne 0) { throw 'Release ZIP integrity/CRC validation failed.' }
 } finally {
     foreach ($name in $environmentNames) {
